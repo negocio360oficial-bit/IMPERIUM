@@ -56,7 +56,9 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 ## Cliente
 
 - `game/city/CityScene.ts`: ciudad generada por código (terreno, murallas, río, cascada, bosques, aldeanos, tropas). Cada edificio es una entidad independiente: se puede seleccionar con precisión de píxel, tiene rótulo con nivel, andamios durante la obra y su aspecto cambia por tramos de nivel.
-- `game/art/*`: arte isométrico propio dibujado con Canvas 2D. No hay recursos gráficos de terceros.
+- `game/art/sprites.ts` + `public/sprites/`: edificios, murallas, casas, árboles y montañas son sprites isométricos renderizados a partir de los modelos 3D de **KayKit Medieval Hexagon Pack** de Kay Lousberg (www.kaylousberg.com), licencia CC0 (`public/sprites/LICENSE-KayKit.txt`). Las composiciones (qué modelos forman cada edificio y nivel) son propias.
+- `tools/sprites/`: generador reproducible. `cd tools/sprites && npm install && npm run build` descarga el pack, renderiza cada composición con three.js en Chromium sin pantalla (misma proyección 2:1 que la escena) y escribe los WebP y `game/art/sprites.json` (anclas). Edita `sprites.config.mjs` para cambiar escalas, piezas o el color del reino.
+- `game/art/props.ts`, `labels.ts`: habitantes, efectos y rótulos dibujados con Canvas 2D.
 - `ui/hud/*`: perfil, recursos, menú lateral, eventos, barra de acciones, chat y minimapa.
 - `ui/panels/*`: ficha del edificio con mejora real, listas Construir y Mejorar, eventos, ajustes, notificaciones y detalle de recursos.
 - `game/bridge.ts`: canal tipado entre React y Phaser.
