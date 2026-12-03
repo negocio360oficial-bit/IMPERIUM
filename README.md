@@ -68,3 +68,8 @@ supabase functions deploy game
 
 - `develop`: integración. La CI ejecuta typecheck, tests y build.
 - `main`: producción. Cada push publica el cliente en GitHub Pages.
+
+## Créditos
+
+Modelos 3D de edificios y naturaleza: [KayKit Medieval Hexagon Pack](https://kaylousberg.itch.io/kaykit-medieval-hexagon) por Kay Lousberg (CC0). Los sprites se generan con `tools/sprites`.
+

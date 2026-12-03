@@ -1,30 +1,10 @@
 import Phaser from 'phaser';
 import { BUILDINGS, BUILDING_TYPES, type BuildingType, type CityDTO } from '@imperium/shared';
 import { fromScene, toScene } from '../bridge';
-import { BUILDING_PAINTERS, constructionPlot, scaffold, tierForLevel } from '../art/buildings';
-import type { IsoCanvas } from '../art/iso';
+import { SPRITES, spriteUrl, tierForLevel } from '../art/sprites';
 import { rng } from '../art/iso';
 import { LABEL_RES, PLATE_H, PLATE_W, badgeTexture, plateTexture } from '../art/labels';
-import {
-  bridge as bridgeArt,
-  bush,
-  fountain,
-  gatehouse,
-  house,
-  mountain,
-  oak,
-  person,
-  pine,
-  rock,
-  smokePuff,
-  sparkle,
-  wallSegment,
-  wallTower,
-  waterfallTexture,
-  windmillBody,
-  windmillSails,
-  type PersonKind,
-} from '../art/props';
+import { person, smokePuff, sparkle, waterfallTexture, type PersonKind } from '../art/props';
 import {
   BUILDING_PLOTS,
   FOUNTAIN,
@@ -84,6 +64,12 @@ interface Walker {
 
 const DRAG_THRESHOLD = 6;
 
+/** Posición del humo (fracción del sprite) por edificio. */
+const SMOKE: Partial<Record<BuildingType, [number, number]>> = {
+  smithy: [0.6, 0.06],
+  town_hall: [0.54, 0.04],
+};
+
 export class CityScene extends Phaser.Scene {
   private entities = new Map<BuildingType, BuildingEntity>();
   private walkers: Walker[] = [];
@@ -95,14 +81,20 @@ export class CityScene extends Phaser.Scene {
   private unsub: (() => void)[] = [];
   private pendingCity: CityDTO | null = null;
   private built = false;
-  private sails: Phaser.GameObjects.Image | null = null;
+  private fan: Phaser.GameObjects.Image | null = null;
+  private fanClock = 0;
 
   constructor() {
     super('city');
   }
 
+  preload() {
+    for (const name of Object.keys(SPRITES)) this.load.image(`s:${name}`, spriteUrl(name));
+    this.load.on('progress', (v: number) => fromScene.emit('progress', Math.round(v * 8)));
+  }
+
   create() {
-    this.cameras.main.setBackgroundColor('#4d6b34');
+    this.cameras.main.setBackgroundColor('#6a9a43');
     this.unsub.push(
       toScene.on('city', ({ city, clockOffset }) => {
         this.clockOffset = clockOffset;
@@ -145,11 +137,12 @@ export class CityScene extends Phaser.Scene {
   }
 
   // ── Utilidades ───────────────────────────────────────────────────────
-  private addIsoImage(key: string, ic: IsoCanvas, gx: number, gy: number, depth: number) {
-    if (!this.textures.exists(key)) this.textures.addCanvas(key, ic.canvas);
+  /** Coloca un sprite KayKit con su ancla en la casilla (gx, gy) de la rejilla. */
+  private addSprite(name: string, gx: number, gy: number, depth: number) {
+    const info = SPRITES[name];
     const [wx, wy] = toWorld(gx, gy);
-    const img = this.add.image(wx, wy, key);
-    img.setOrigin(ic.ox / ic.canvas.width, ic.oy / ic.canvas.height);
+    const img = this.add.image(wx, wy, `s:${name}`);
+    if (info) img.setOrigin(info.ax / info.w, info.ay / info.h);
     img.setDepth(depth);
     return img;
   }
@@ -168,26 +161,15 @@ export class CityScene extends Phaser.Scene {
   }
 
   private buildMountains() {
-    const ranges: [number, number, number, number, boolean][] = [
-      // gx, gy, ancho, alto, nieve
-      [-2, 8, 1300, 760, true],
-      [6, 1, 1200, 820, true],
-      [14, -4, 1400, 880, true],
-      [24, -6, 1300, 840, true],
-      [34, -4, 1200, 800, true],
-      [44, 0, 1100, 760, true],
-      [52, 8, 1000, 700, true],
-      [4, 10, 900, 420, false],
-      [16, 4, 1000, 460, false],
-      [28, 2, 1000, 440, false],
-      [40, 5, 900, 470, false],
-      [46, 9, 700, 420, false],
+    // Cordillera del fondo: rocas desnudas detrás, laderas con bosque delante.
+    const ranges: [number, number, string][] = [
+      [-4, 6, 'mountain_0'], [3, -1, 'mountain_1'], [11, -5, 'mountain_2'], [20, -7, 'mountain_0'],
+      [29, -6, 'mountain_1'], [38, -4, 'mountain_2'], [47, -1, 'mountain_0'], [54, 6, 'mountain_1'],
+      [2, 9, 'mountain_0_g'], [10, 4, 'mountain_1_g'], [18, 1, 'mountain_2_g'], [27, 0, 'mountain_0_g'],
+      [36, 2, 'mountain_1_g'], [45, 5, 'mountain_2_g'], [51, 11, 'mountain_0_g'], [-3, 15, 'mountain_2_g'],
+      [6, 12, 'hill_0'], [14, 7, 'hill_1'], [31, 6, 'hill_2'], [46, 12, 'hill_0'], [24, 5, 'hill_1'],
     ];
-    ranges.forEach(([gx, gy, w, h, snow], i) => {
-      const key = this.canvasTexture(`mtn${i}`, () => mountain(900 + i * 17, w, h, snow));
-      const [wx, wy] = toWorld(gx, gy);
-      this.add.image(wx, wy + 40, key).setOrigin(0.5, 1).setDepth(gx + gy - (snow ? 40 : 10));
-    });
+    for (const [gx, gy, key] of ranges) this.addSprite(key, gx, gy, gx + gy - 30);
     // Cascada
     this.canvasTexture('waterfall', waterfallTexture);
     const top = toWorld((STREAM.x0 + STREAM.x1) / 2, STREAM.yTop);
@@ -205,43 +187,36 @@ export class CityScene extends Phaser.Scene {
   }
 
   private buildWalls() {
-    const h = 64;
-    const segX = wallSegment('x', h, 301);
-    const segY = wallSegment('y', h, 302);
-    this.textures.addCanvas('wallX', segX.canvas);
-    this.textures.addCanvas('wallY', segY.canvas);
-    const tower = wallTower(h + 34, 303, true);
-    this.textures.addCanvas('wallTower', tower.canvas);
+    // Torres en las esquinas, a media distancia y flanqueando las puertas.
+    const T = [WALL_MIN, 18.25, 22.5, 25.5, 29.75, WALL_MAX];
     const parts: Phaser.GameObjects.Image[] = [];
-    const gateMain = { from: 22.5, to: 25.5 };
-    const gateEast = { from: 22.5, to: 25.5 };
-    for (let i = WALL_MIN; i < WALL_MAX; i++) {
-      // Lienzos del eje x (traseros y=MIN, frontales y=MAX)
-      parts.push(this.addIsoImage('wallX', segX, i, WALL_MIN - 0.5, i + 1 + WALL_MIN + 0.5));
-      if (!(i + 1 > gateMain.from && i < gateMain.to)) parts.push(this.addIsoImage('wallX', segX, i, WALL_MAX - 0.5, i + 1 + WALL_MAX + 0.5));
-      parts.push(this.addIsoImage('wallY', segY, WALL_MIN - 0.5, i, WALL_MIN + 0.5 + i + 1));
-      if (!(i + 1 > gateEast.from && i < gateEast.to)) parts.push(this.addIsoImage('wallY', segY, WALL_MAX - 0.5, i, WALL_MAX + 0.5 + i + 1));
+    for (let i = 0; i < T.length - 1; i++) {
+      const a = T[i]!;
+      const len = T[i + 1]! - a;
+      const gap = len < 4; // tramo central (puerta en los lados frontales)
+      const xs = gap ? 'wall_x3' : 'wall_x';
+      const ys = gap ? 'wall_y3' : 'wall_y';
+      parts.push(this.addSprite(xs, a, WALL_MIN, a + len + WALL_MIN + 0.6));
+      parts.push(this.addSprite(ys, WALL_MIN, a, WALL_MIN + a + len + 0.6));
+      parts.push(gap ? this.addSprite('gate_x', a, WALL_MAX, a + len + WALL_MAX + 0.7) : this.addSprite(xs, a, WALL_MAX, a + len + WALL_MAX + 0.6));
+      parts.push(gap ? this.addSprite('gate_y', WALL_MAX, a, WALL_MAX + a + len + 0.7) : this.addSprite(ys, WALL_MAX, a, WALL_MAX + a + len + 0.6));
     }
-    const towerAt = (x: number, y: number) => parts.push(this.addIsoImage('wallTower', tower, x - 1, y - 1, x + y + 0.6));
-    for (const t of [WALL_MIN, WALL_MIN + 5, WALL_MIN + 10, WALL_MIN + 15, WALL_MAX]) {
+    const corner = (t: number) => t === WALL_MIN || t === WALL_MAX;
+    const towerAt = (x: number, y: number) =>
+      parts.push(this.addSprite(corner(x) && corner(y) ? 'wall_tower_flag' : 'wall_tower', x, y, x + y + 0.9));
+    // Torres solo en esquinas y flanqueando las puertas (y su simétrico trasero).
+    for (const t of [WALL_MIN, 22.5, 25.5, WALL_MAX]) {
       towerAt(t, WALL_MIN);
-      towerAt(WALL_MIN, t);
-      if (t !== WALL_MIN + 10) {
-        towerAt(t, WALL_MAX);
-        towerAt(WALL_MAX, t);
-      }
+      if (t !== WALL_MIN) towerAt(WALL_MIN, t);
+      towerAt(t, WALL_MAX);
+      if (t !== WALL_MAX) towerAt(WALL_MAX, t);
     }
-    const gMain = gatehouse(h, 'x');
-    const gEast = gatehouse(h, 'y');
-    parts.push(this.addIsoImage('gateMain', gMain, 22.5, WALL_MAX - 1.5, 24 + WALL_MAX + 1.4));
-    parts.push(this.addIsoImage('gateEast', gEast, WALL_MAX - 1.5, 22.5, WALL_MAX + 24 + 1.4));
-    // Puente sobre el río
-    const br = bridgeArt(RIVER.y1 - RIVER.y0 + 0.8);
-    this.addIsoImage('bridge', br, 23.2, RIVER.y0 - 0.4, 23.2 + RIVER.y0 - 0.4 + 0.2);
+    // Barandillas del puente (los tablones están pintados en el terreno)
+    for (const x of [23.3, 24.7]) this.addSprite('bridge_rail', x, RIVER.y0 - 0.3, x + RIVER.y1 + 0.5);
 
     // La muralla es un "edificio" más: todas sus piezas seleccionan 'wall'.
     const [lx, ly] = toWorld(24, WALL_MAX);
-    this.createEntity('wall', { x: 22.5, y: WALL_MAX - 1.5, w: 3, d: 3 }, null, [lx, ly - h - 150], parts);
+    this.createEntity('wall', { x: 22.5, y: WALL_MAX - 1.5, w: 3, d: 3 }, null, [lx, ly - 260], parts);
   }
 
   private buildBuildingEntities() {
@@ -250,25 +225,11 @@ export class CityScene extends Phaser.Scene {
       const plot = BUILDING_PLOTS[type];
       this.createEntity(type, plot, null, null, []);
     }
-    // Molino y fuente (decorativos, asociados visualmente a granja y plaza)
-    const wm = windmillBody();
-    this.addIsoImage('windmill', wm, WINDMILL.x, WINDMILL.y, WINDMILL.x + WINDMILL.y + 3);
-    this.canvasTexture('sails', windmillSails);
-    const hub = toWorld(WINDMILL.x + 1, WINDMILL.y + 1);
-    this.sails = this.add.image(hub[0] - 18, hub[1] - 104, 'sails').setDepth(WINDMILL.x + WINDMILL.y + 3.1).setScale(1, 0.92);
-    const fo = fountain();
-    this.addIsoImage('fountain', fo, FOUNTAIN.x, FOUNTAIN.y, FOUNTAIN.x + FOUNTAIN.y + 2);
-    const fc = toWorld(FOUNTAIN.x + 1, FOUNTAIN.y + 1);
-    this.add.particles(fc[0], fc[1] - 62, 'puff', {
-      speedX: { min: -16, max: 16 },
-      speedY: { min: -40, max: -10 },
-      gravityY: 90,
-      scale: { start: 0.25, end: 0.05 },
-      alpha: { start: 0.8, end: 0 },
-      tint: 0xcfefff,
-      lifespan: 700,
-      frequency: 50,
-    }).setDepth(FOUNTAIN.x + FOUNTAIN.y + 2.1);
+    // Molino (aspas animadas) y pozo de la plaza, decorativos.
+    const d = WINDMILL.x + WINDMILL.y + 2.5;
+    this.addSprite('windmill', WINDMILL.x, WINDMILL.y, d);
+    this.fan = this.addSprite('windmill_fan_0', WINDMILL.x, WINDMILL.y, d + 0.05);
+    this.addSprite('fountain', FOUNTAIN.x, FOUNTAIN.y, FOUNTAIN.x + FOUNTAIN.y + 2);
   }
 
   private createEntity(
@@ -371,61 +332,46 @@ export class CityScene extends Phaser.Scene {
   }
 
   /** Regenera la textura de un edificio si cambia su nivel visual. */
+  /** Cambia el sprite de un edificio si cambia su nivel visual. */
   private renderEntity(ent: BuildingEntity, level: number, constructing: boolean) {
     if (ent.type === 'wall') return;
+    const { plot } = ent;
+    const size = `${plot.w}x${plot.d}`;
     const tier = level === 0 ? 0 : tierForLevel(level);
+    const depth = plot.x + plot.w + plot.y + plot.d;
     if (tier !== ent.tier || !ent.sprite) {
       ent.sprite?.destroy();
-      const key = `b:${ent.type}:${tier}`;
-      let ic: IsoCanvas;
-      let art: ReturnType<NonNullable<(typeof BUILDING_PAINTERS)[BuildingType]>> | null = null;
-      if (tier === 0) {
-        ic = constructionPlot(ent.plot.w, ent.plot.d);
-      } else {
-        art = BUILDING_PAINTERS[ent.type]!(tier);
-        ic = art.iso;
-      }
-      const depth = ent.plot.x + ent.plot.w + ent.plot.y + ent.plot.d;
-      const img = this.addIsoImage(key, ic, ent.plot.x, ent.plot.y, depth);
+      const key = tier === 0 ? `plot_${size}` : `b_${ent.type}_${tier}`;
+      const img = this.addSprite(key, plot.x, plot.y, depth);
       this.makeSelectable(img, ent.type);
       ent.sprite = img;
       ent.tier = tier;
-      // Posición del rótulo
-      const lx = img.x - ic.ox + ic.labelAnchor[0];
-      const ly = img.y - ic.oy + ic.labelAnchor[1];
-      ent.label.setPosition(lx, Math.max(ly, img.y - ic.oy + 30));
-      // Efectos (humo, fuego)
+      const info = SPRITES[key]!;
+      const left = img.x - info.ax;
+      const top = img.y - info.ay;
+      // Rótulo sobre el punto más alto del edificio
+      ent.label.setPosition(left + info.tx, top + Math.max(info.ty, info.h * (ent.type === 'castle' ? 0.35 : 0.16)));
+      // Humo de chimeneas/forja
       ent.extras.forEach((e) => e.destroy());
       ent.extras = [];
-      if (art?.smoke) {
-        for (const s of art.smoke) {
-          const p = this.add.particles(img.x - ic.ox + s[0], img.y - ic.oy + s[1], 'puff', {
-            speedX: { min: 6, max: 18 },
-            speedY: { min: -40, max: -24 },
-            scale: { start: 0.5, end: 1.8 },
-            alpha: { start: 0.5, end: 0 },
-            tint: 0x9a9a9a,
-            lifespan: 2600,
-            frequency: 260,
-          });
-          p.setDepth(depth + 0.2);
-          ent.extras.push(p);
-        }
-      }
-      if (art?.fire) {
-        for (const f of art.fire) {
-          const glow = this.add.circle(img.x - ic.ox + f[0], img.y - ic.oy + f[1], 14, 0xffa040, 0.5).setDepth(depth + 0.1);
-          glow.setBlendMode(Phaser.BlendModes.ADD);
-          this.tweens.add({ targets: glow, alpha: { from: 0.25, to: 0.65 }, scale: { from: 0.85, to: 1.15 }, duration: 260, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
-          ent.extras.push(glow);
-        }
+      const smoke = tier > 0 ? SMOKE[ent.type] : undefined;
+      if (smoke) {
+        const p = this.add.particles(left + smoke[0] * info.w, top + smoke[1] * info.h, 'puff', {
+          speedX: { min: 6, max: 18 },
+          speedY: { min: -40, max: -24 },
+          scale: { start: 0.45, end: 1.6 },
+          alpha: { start: 0.45, end: 0 },
+          tint: 0xb8b8b8,
+          lifespan: 2600,
+          frequency: 280,
+        });
+        p.setDepth(depth + 0.2);
+        ent.extras.push(p);
       }
     }
     // Andamio durante obras
     if (constructing && !ent.scaffold && ent.sprite) {
-      const h = Math.min(160, Math.max(60, ent.plot.w * 30));
-      const sc = scaffold(ent.plot.w, ent.plot.d, h);
-      ent.scaffold = this.addIsoImage(`scaffold:${ent.plot.w}x${ent.plot.d}`, sc, ent.plot.x, ent.plot.y, ent.sprite.depth + 0.05);
+      ent.scaffold = this.addSprite(`scaffold_${size}`, plot.x, plot.y, depth + 0.05);
     } else if (!constructing && ent.scaffold) {
       ent.scaffold.destroy();
       ent.scaffold = null;
@@ -471,41 +417,20 @@ export class CityScene extends Phaser.Scene {
 
   private buildDecor() {
     const r = rng(2024);
-    // Texturas de vegetación
-    for (let i = 0; i < 6; i++) {
-      this.canvasTexture(`pine${i}`, () => pine(100 + i));
-      this.canvasTexture(`oak${i}`, () => oak(200 + i));
-      this.canvasTexture(`bush${i}`, () => bush(300 + i));
-    }
-    for (let i = 0; i < 3; i++) this.canvasTexture(`rock${i}`, () => rock(400 + i));
-    const houseKeys: { key: string; ic: IsoCanvas; big: boolean }[] = [];
-    for (let i = 0; i < 6; i++) {
-      for (const big of [false, true]) {
-        const ic = house(i, big);
-        const key = `house${i}${big ? 'b' : ''}`;
-        this.textures.addCanvas(key, ic.canvas);
-        houseKeys.push({ key, ic, big });
-      }
-    }
-    const placeImg = (key: string, gx: number, gy: number, originY = 1) => {
-      const [wx, wy] = toWorld(gx, gy);
-      const tex = this.textures.get(key).getSourceImage() as HTMLCanvasElement;
-      const isTree = key.startsWith('pine') || key.startsWith('oak');
-      const ox = isTree ? (key.startsWith('pine') ? (tex.width - 30) / 2 / tex.width + 0.0 : 0.42) : 0.5;
-      this.add.image(wx, wy, key).setOrigin(ox, originY).setDepth(gx + gy);
-    };
+    const TREES = ['tree_0', 'tree_0_s', 'tree_1', 'tree_1_s'];
+    const pick = <T,>(list: T[]) => list[Math.floor(r() * list.length)]!;
+    const place = (key: string, gx: number, gy: number) => this.addSprite(key, gx, gy, gx + gy);
     const free = (x: number, y: number) =>
       !occupied(x + 0.5, y + 0.5) && !occupied(x + 0.1, y + 0.1) && !occupied(x + 0.9, y + 0.9) && !occupied(x + 0.9, y + 0.1) && !occupied(x + 0.1, y + 0.9);
 
     // Casas intramuros
     const taken = new Set<string>();
+    const houses = ['house_0', 'house_1', 'house_2', 'house_0', 'house_1', 'house_2', 'house_3', 'house_4', 'house_5'];
     for (let x = WALL_MIN + 1; x < WALL_MAX - 1; x++) {
       for (let y = WALL_MIN + 1; y < WALL_MAX - 1; y++) {
-        if (!free(x, y) || r() > 0.62) continue;
-        const big = r() < 0.3 && free(x + 1, y) && !taken.has(`${x + 1},${y}`);
-        if (taken.has(`${x},${y}`)) continue;
-        const pick = houseKeys.filter((h) => h.big === big)[Math.floor(r() * 6)]!;
-        this.addIsoImage(pick.key, pick.ic, x, y, x + (big ? 2 : 1) + y + 1);
+        if (!free(x, y) || r() > 0.62 || taken.has(`${x},${y}`)) continue;
+        const big = r() < 0.22 && free(x + 1, y) && !taken.has(`${x + 1},${y}`);
+        this.addSprite(big ? pick(['house_big_0', 'house_big_1']) : pick(houses), x, y, x + (big ? 2 : 1) + y + 1);
         taken.add(`${x},${y}`);
         if (big) taken.add(`${x + 1},${y}`);
       }
@@ -514,8 +439,8 @@ export class CityScene extends Phaser.Scene {
     for (let x = 4; x < 22; x++) {
       for (let y = 33; y < 37; y++) {
         if (insideWalls(x, y, -1) || !free(x, y) || !onRoad(x + 0.5, y + 0.5, 1.4) || r() > 0.6) continue;
-        const pick = houseKeys.filter((h) => !h.big)[Math.floor(r() * 6)]!;
-        this.addIsoImage(pick.key, pick.ic, x, y, x + y + 2);
+        this.addSprite(pick(houses), x, y, x + y + 2);
+        if (r() < 0.3) place(`prop_${Math.floor(r() * 6)}`, x + 1.1, y + 0.3);
       }
     }
     // Bosques y vegetación
@@ -528,7 +453,7 @@ export class CityScene extends Phaser.Scene {
         const [wx, wy] = toWorld(x, y);
         if (wx < VIEW.minX - 60 || wx > VIEW.maxX + 60 || wy < VIEW.minY + 200 || wy > VIEW.maxY + 120) continue;
         if (insideWalls(x, y, -1.2)) {
-          if (insideWalls(x, y, 0.8) && !occupied(x, y, 0.5) && r() < 0.05) placeImg(`oak${Math.floor(r() * 6)}`, x, y);
+          if (insideWalls(x, y, 0.8) && !occupied(x, y, 0.5) && r() < 0.05) place(pick(TREES), x, y);
           continue;
         }
         if (occupied(x, y, 0.4) || isWater(x, y) || isWater(x, y + 0.6) || onRoad(x, y, 0.5)) continue;
@@ -536,19 +461,18 @@ export class CityScene extends Phaser.Scene {
         const mtn = isMountain(x, y);
         const dens = mtn ? 0.12 : forest(x, y) * 0.95;
         if (r() > dens) {
-          if (!mtn && r() < 0.05) placeImg(`bush${Math.floor(r() * 6)}`, x, y);
-          else if (mtn && r() < 0.05) placeImg(`rock${Math.floor(r() * 3)}`, x, y);
+          if (r() < 0.04) place(`rock_${Math.floor(r() * 5)}`, x, y);
           continue;
         }
-        const usePine = mtn || r() < 0.55;
-        placeImg(`${usePine ? 'pine' : 'oak'}${Math.floor(r() * 6)}`, x, y);
+        if (!mtn && dens > 0.7 && r() < 0.12) place(`grove_${Math.floor(r() * 4)}`, x, y);
+        else place(pick(TREES), x, y);
       }
     }
-    // Arbustos junto a la muralla interior
-    for (let i = 0; i < 40; i++) {
+    // Pequeños detalles junto a la muralla interior
+    for (let i = 0; i < 24; i++) {
       const x = WALL_MIN + 1 + r() * (WALL_MAX - WALL_MIN - 2);
       const y = WALL_MIN + 1 + r() * (WALL_MAX - WALL_MIN - 2);
-      if (!occupied(x, y, 0.2)) placeImg(`bush${Math.floor(r() * 6)}`, x, y);
+      if (!occupied(x, y, 0.2)) place(r() < 0.5 ? `prop_${Math.floor(r() * 6)}` : `rock_${Math.floor(r() * 5)}`, x, y);
     }
   }
 
@@ -576,12 +500,12 @@ export class CityScene extends Phaser.Scene {
     }
     // Formaciones en el patio del cuartel
     const bp = BUILDING_PLOTS.barracks;
-    for (let row = 0; row < 3; row++) {
-      for (let col = 0; col < 9; col++) {
-        const gx = bp.x + 0.45 + col * 0.36;
-        const gy = bp.y + 1.85 + row * 0.33;
+    for (let row = 0; row < 2; row++) {
+      for (let col = 0; col < 7; col++) {
+        const gx = bp.x + 0.35 + col * 0.36;
+        const gy = bp.y + 2.55 + row * 0.3;
         const [wx, wy] = toWorld(gx, gy);
-        const s = this.add.image(wx, wy, `p:soldierRed:${(row * 9 + col) % 24}`).setOrigin(0.5, 0.92).setDepth(bp.x + bp.w + bp.y + bp.d + 0.3);
+        const s = this.add.image(wx, wy, `p:soldierRed:${(row * 7 + col) % 24}`).setOrigin(0.5, 0.92).setDepth(bp.x + bp.w + bp.y + bp.d + 0.3);
         this.tweens.add({ targets: s, y: wy - 1.5, duration: 500 + r() * 300, yoyo: true, repeat: -1, delay: r() * 500 });
       }
     }
@@ -703,7 +627,11 @@ export class CityScene extends Phaser.Scene {
 
   override update(_time: number, dt: number) {
     if (!this.built) return;
-    if (this.sails) this.sails.rotation += dt * 0.0009;
+    if (this.fan) {
+      this.fanClock += dt;
+      const f = Math.floor(this.fanClock / 110) % 6;
+      this.fan.setTexture(`s:windmill_fan_${f}`);
+    }
     // Habitantes
     for (const w of this.walkers) {
       const a = w.route[w.seg]!;

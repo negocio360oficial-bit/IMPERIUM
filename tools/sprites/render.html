@@ -1,0 +1,159 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>IMPERIUM sprite renderer</title></head>
+<body style="margin:0;background:#333">
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type="module">
+/**
+ * Renderiza composiciones de modelos KayKit a sprites isométricos 2:1.
+ *
+ * Convenciones (coinciden con la escena de Phaser):
+ *  - 1 unidad de mundo three.js = 1 casilla de la rejilla.
+ *  - Eje X de rejilla → +X de three, eje Y de rejilla → +Z de three.
+ *  - Cámara ortográfica: azimut 45°, elevación 30°. Una casilla en X se
+ *    proyecta como (64, 32) px → PPU = 64·√2 px por unidad.
+ *  - El "ancla" devuelta es el píxel del origen de rejilla (0,0,0).
+ */
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const PPU = 64 * Math.SQRT2;
+const SS = 2; // supermuestreo
+const EL = (30 * Math.PI) / 180;
+const DIR = new THREE.Vector3(Math.cos(EL) * Math.SQRT1_2, Math.sin(EL), Math.cos(EL) * Math.SQRT1_2);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setClearColor(0x000000, 0);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+
+const loader = new GLTFLoader();
+const cache = new Map();
+async function model(path) {
+  if (!cache.has(path)) cache.set(path, loader.loadAsync(`/kaykit/${path}.gltf`).then((g) => g.scene));
+  const src = await cache.get(path);
+  return src.clone(true);
+}
+
+function lights(scene, box) {
+  scene.add(new THREE.HemisphereLight('#fffaf0', '#6b7f4a', 1.55));
+  const sun = new THREE.DirectionalLight('#fff1d6', 2.35);
+  const c = box.getCenter(new THREE.Vector3());
+  const r = box.getSize(new THREE.Vector3()).length() * 0.75 + 2;
+  // Sol desde arriba a la izquierda de la pantalla: sombras hacia abajo-derecha.
+  sun.position.copy(c).add(new THREE.Vector3(-0.55, 1.25, 0.25).normalize().multiplyScalar(r * 2));
+  sun.target.position.copy(c);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(4096, 4096);
+  Object.assign(sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 0.1, far: r * 5 });
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.02;
+  scene.add(sun, sun.target);
+}
+
+/**
+ * job = { name, parts: [{ m, x, z, y?, s?, sx?, sy?, sz?, rot?, hide?: string[], spin?: {node, deg} }], shadow?: number, ground?: string }
+ */
+window.renderJob = async (job) => {
+  const scene = new THREE.Scene();
+  const root = new THREE.Group();
+  for (const p of job.parts) {
+    const m = await model(p.m);
+    const s = p.s ?? 1;
+    m.scale.set(s * (p.sx ?? 1), s * (p.sy ?? 1), s * (p.sz ?? 1));
+    m.rotation.y = ((p.rot ?? 0) * Math.PI) / 180;
+    m.position.set(p.x ?? 0, p.y ?? 0, p.z ?? 0);
+    m.traverse((o) => {
+      if (o.isMesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+      }
+      if (p.hide && p.hide.some((h) => o.name.includes(h))) o.visible = false;
+      if (p.only && o.isMesh && !p.only.some((h) => o.name.includes(h))) { o.material = o.material.clone(); o.material.visible = false; o.castShadow = false; }
+      if (p.spin && o.name.includes(p.spin.node)) o.rotation.z += (p.spin.deg * Math.PI) / 180;
+    });
+    root.add(m);
+  }
+  scene.add(root);
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  root.traverse((o) => {
+    if (o.isMesh && o.visible && o.material.visible !== false) {
+      let v = true;
+      o.traverseAncestors((a) => (v = v && a.visible));
+      if (v) box.expandByObject(o);
+    }
+  });
+  lights(scene, box);
+  const shadowOpacity = job.shadow ?? 0.3;
+  if (shadowOpacity > 0) {
+    const size = box.getSize(new THREE.Vector3());
+    const g = new THREE.Mesh(
+      new THREE.PlaneGeometry(size.x + size.y * 3 + 4, size.z + size.y * 3 + 4),
+      new THREE.ShadowMaterial({ opacity: shadowOpacity, color: '#1d2410' }),
+    );
+    g.rotation.x = -Math.PI / 2;
+    const c = box.getCenter(new THREE.Vector3());
+    g.position.set(c.x, 0.002, c.z);
+    g.receiveShadow = true;
+    scene.add(g);
+  }
+
+  // Cámara y encuadre: proyecta las esquinas de la caja (más margen para la sombra).
+  const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, -500, 500);
+  cam.position.copy(DIR);
+  cam.lookAt(0, 0, 0);
+  cam.updateMatrixWorld(true);
+  const inv = cam.matrixWorldInverse;
+  const pad = box.clone();
+  const h = box.max.y;
+  pad.min.x -= 0.15; pad.min.z -= 0.15;
+  pad.max.x += h * 0.9 + 0.3; pad.max.z += h * 0.4 + 0.3;
+  pad.min.y = 0;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const x of [pad.min.x, pad.max.x]) for (const y of [pad.min.y, pad.max.y]) for (const z of [pad.min.z, pad.max.z]) {
+    const v = new THREE.Vector3(x, y, z).applyMatrix4(inv);
+    minX = Math.min(minX, v.x); maxX = Math.max(maxX, v.x); minY = Math.min(minY, v.y); maxY = Math.max(maxY, v.y);
+  }
+  const W = Math.ceil((maxX - minX) * PPU) + 4;
+  const H = Math.ceil((maxY - minY) * PPU) + 4;
+  cam.left = minX - 2 / PPU; cam.right = minX + (W - 2) / PPU;
+  cam.top = maxY + 2 / PPU; cam.bottom = maxY - (H - 2) / PPU;
+  cam.updateProjectionMatrix();
+  renderer.setSize(W * SS, H * SS, false);
+  renderer.render(scene, cam);
+
+  // Reducción a 1x y recorte por alfa.
+  const c2 = document.createElement('canvas');
+  c2.width = W; c2.height = H;
+  const g2 = c2.getContext('2d');
+  g2.imageSmoothingEnabled = true;
+  g2.imageSmoothingQuality = 'high';
+  g2.drawImage(renderer.domElement, 0, 0, W, H);
+  const data = g2.getImageData(0, 0, W, H).data;
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (data[(y * W + x) * 4 + 3] > 3) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  if (x1 < 0) { x0 = 0; y0 = 0; x1 = 0; y1 = 0; }
+  const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+  const out = document.createElement('canvas');
+  out.width = cw; out.height = ch;
+  out.getContext('2d').drawImage(c2, x0, y0, cw, ch, 0, 0, cw, ch);
+  // Ancla: píxel del origen de rejilla.
+  const o = new THREE.Vector3(0, 0, 0).applyMatrix4(inv);
+  const ax = (o.x - cam.left) * PPU - x0;
+  const ay = (cam.top - o.y) * PPU - y0;
+  // Punto superior del modelo (para rótulos): centro de la parte alta de la caja.
+  const topV = new THREE.Vector3((box.min.x + box.max.x) / 2, box.max.y, (box.min.z + box.max.z) / 2).applyMatrix4(inv);
+  const tx = (topV.x - cam.left) * PPU - x0;
+  const ty = (cam.top - topV.y) * PPU - y0;
+  return { png: out.toDataURL('image/webp', 0.9), w: cw, h: ch, ax: +ax.toFixed(1), ay: +ay.toFixed(1), tx: +tx.toFixed(1), ty: +ty.toFixed(1) };
+};
+window.ready = true;
+</script>
+</body>
+</html>

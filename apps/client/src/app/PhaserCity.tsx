@@ -14,13 +14,14 @@ export function PhaserCity() {
     const game = new Phaser.Game({
       type: Phaser.AUTO,
       parent: host.current,
-      backgroundColor: '#4d6b34',
+      backgroundColor: '#6a9a43',
       scale: { mode: Phaser.Scale.RESIZE, width: '100%', height: '100%' },
       render: { antialias: true, powerPreference: 'high-performance' },
       fps: { target: 60 },
       scene: [CityScene],
       banner: false,
     });
+    if (import.meta.env.DEV) (window as unknown as { __game: Phaser.Game }).__game = game;
 
     const pushCity = () => {
       const { city, clockOffset } = useGame.getState();
