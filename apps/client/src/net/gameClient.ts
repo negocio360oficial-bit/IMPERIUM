@@ -1,4 +1,4 @@
-import { questById, type BuildingType } from '@imperium/shared';
+import { TECHS, UNITS, questById, type BuildingType, type TechId, type UnitType } from '@imperium/shared';
 import { audio } from '../audio/audio';
 import { config } from '../config';
 import { toScene } from '../game/bridge';
@@ -65,6 +65,32 @@ class GameClient {
       useGame.getState().notify(r.message, 'error');
     }
     return r;
+  }
+
+  private busy = false;
+
+  /** Empieza a investigar una tecnología en la Academia. */
+  async research(tech: TechId): Promise<Result> {
+    return this.guarded(() => this.transport.research(tech), `Investigando ${TECHS[tech].name}.`);
+  }
+
+  /** Encola una tanda de tropas en el Cuartel. */
+  async train(unit: UnitType, count: number): Promise<Result> {
+    const u = UNITS[unit];
+    return this.guarded(() => this.transport.train(unit, count), `Entrenando ${count} ${count === 1 ? u.name.toLowerCase() : u.plural.toLowerCase()}.`);
+  }
+
+  private async guarded(fn: () => Promise<Result>, okText: string): Promise<Result> {
+    if (this.busy) return { ok: false, code: 'BUSY', message: 'Espera un momento…' };
+    this.busy = true;
+    try {
+      const r = await fn();
+      audio.play(r.ok ? 'build' : 'error');
+      useGame.getState().notify(r.ok ? okText : r.message, r.ok ? 'info' : 'error');
+      return r;
+    } finally {
+      this.busy = false;
+    }
   }
 
   sendChat(channel: 'world' | 'alliance', text: string): Promise<Result> {

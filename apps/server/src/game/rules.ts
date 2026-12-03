@@ -1,9 +1,18 @@
 import {
+  BUILDINGS,
   BUILDING_TYPES,
   RESOURCE_KEYS,
+  TECHS,
   addResources,
+  armyAttack,
   bankHarvest,
+  checkResearch,
+  checkTrain,
   checkUpgrade,
+  cityDefense,
+  researchXp,
+  trainingXp,
+  troopUpkeep,
   cityPower,
   collectHarvest,
   constructionXp,
@@ -20,6 +29,9 @@ import {
   type BuildingType,
   type ChatMessageDTO,
   type CityDTO,
+  type CompletedEvent,
+  type TechId,
+  type UnitType,
   type CityState,
   type GameEventDTO,
   type KingdomDTO,
@@ -59,33 +71,106 @@ export interface RuleOptions {
   gameSpeed: number;
 }
 
-/** Completa las obras vencidas, liquidando la producción en el instante exacto de cada una. */
+type DueItem =
+  | { at: number; kind: 'building'; type: BuildingType }
+  | { at: number; kind: 'research' }
+  | { at: number; kind: 'training'; batch: number };
+
+/**
+ * Completa obras, investigaciones y tandas de entrenamiento vencidas, en orden
+ * cronológico y liquidando los recursos en el instante exacto de cada una (así
+ * el consumo de comida y las bonificaciones cambian justo cuando deben).
+ */
 export function completeDue(city: CityState, now: number, opts: RuleOptions) {
-  const due = BUILDING_TYPES.map((t) => city.buildings[t])
-    .filter((b) => b.construction && b.construction.endsAt <= now)
-    .sort((a, b) => a.construction!.endsAt - b.construction!.endsAt);
+  const due: DueItem[] = [];
+  for (const t of BUILDING_TYPES) {
+    const c = city.buildings[t].construction;
+    if (c && c.endsAt <= now) due.push({ at: c.endsAt, kind: 'building', type: t });
+  }
+  if (city.researchJob && city.researchJob.endsAt <= now) due.push({ at: city.researchJob.endsAt, kind: 'research' });
+  city.training.forEach((b, i) => {
+    if (b.endsAt <= now) due.push({ at: b.endsAt, kind: 'training', batch: i });
+  });
   if (due.length === 0) return null;
+  due.sort((a, b) => a.at - b.at);
+
   let next = structuredClone(city);
   const ledger: LedgerEntry[] = [];
-  const completed: { building: BuildingType; level: number }[] = [];
+  const completed: CompletedEvent[] = [];
+  const doneBatches = new Set<number>();
   let xp = 0;
-  for (const b of due) {
-    const c = b.construction!;
-    next = settleResources(next, Math.max(c.endsAt, next.resourcesAt), opts.gameSpeed);
-    // Lo producido al nivel anterior se guarda antes de subir de nivel.
-    const banked = bankHarvest(next.buildings[b.type], c.endsAt, opts.gameSpeed);
-    next.buildings[b.type] = { ...banked, level: c.targetLevel, construction: null };
-    xp += constructionXp(b.type, c.targetLevel);
-    completed.push({ building: b.type, level: c.targetLevel });
-    ledger.push({
-      requestId: null,
-      reason: 'construction_complete',
-      delta: { building: b.type, level: c.targetLevel },
-      balanceAfter: next.resources,
-    });
+  for (const d of due) {
+    next = settleResources(next, Math.max(d.at, next.resourcesAt), opts.gameSpeed);
+    if (d.kind === 'building') {
+      const c = next.buildings[d.type].construction!;
+      // Lo producido al nivel anterior se guarda antes de subir de nivel.
+      const banked = bankHarvest(next.buildings[d.type], d.at, opts.gameSpeed, next.research);
+      next.buildings[d.type] = { ...banked, level: c.targetLevel, construction: null };
+      xp += constructionXp(d.type, c.targetLevel);
+      completed.push({ kind: 'building', building: d.type, level: c.targetLevel });
+      ledger.push({ requestId: null, reason: 'construction_complete', delta: { building: d.type, level: c.targetLevel }, balanceAfter: next.resources });
+    } else if (d.kind === 'research') {
+      const job = next.researchJob!;
+      const boosts = TECHS[job.tech].boosts;
+      // Lo acumulado hasta ahora se guarda al ritmo anterior a la mejora.
+      if (boosts) {
+        for (const t of BUILDING_TYPES) {
+          if (BUILDINGS[t].production?.resource === boosts) {
+            next.buildings[t] = bankHarvest(next.buildings[t], d.at, opts.gameSpeed, next.research);
+          }
+        }
+      }
+      next.research = { ...next.research, [job.tech]: job.targetLevel };
+      next.researchJob = null;
+      xp += researchXp(job.targetLevel);
+      completed.push({ kind: 'research', tech: job.tech, level: job.targetLevel });
+      ledger.push({ requestId: null, reason: 'research_complete', delta: { tech: job.tech, level: job.targetLevel }, balanceAfter: next.resources });
+    } else {
+      const b = next.training[d.batch]!;
+      next.troops = { ...next.troops, [b.unit]: next.troops[b.unit] + b.count };
+      doneBatches.add(d.batch);
+      xp += trainingXp(b.unit, b.count);
+      completed.push({ kind: 'training', unit: b.unit, count: b.count });
+      ledger.push({ requestId: null, reason: 'train_complete', delta: { unit: b.unit, count: b.count }, balanceAfter: next.resources });
+    }
   }
+  next.training = next.training.filter((_, i) => !doneBatches.has(i));
   next = settleResources(next, now, opts.gameSpeed);
   return { city: next, ledger, xp, completed };
+}
+
+function costDelta(cost: Partial<Resources>): LedgerEntry['delta'] {
+  const delta: LedgerEntry['delta'] = {};
+  for (const k of RESOURCE_KEYS) if (cost[k]) delta[k] = -cost[k]!;
+  return delta;
+}
+
+/** Valida e inicia una investigación en la Academia. */
+export function startResearch(city: CityState, tech: TechId, reqId: string, now: number, opts: RuleOptions) {
+  const next = settleResources(structuredClone(city), now, opts.gameSpeed);
+  const check = checkResearch(next, tech, { gameSpeed: opts.gameSpeed });
+  if (!check.ok) throw new GameError(check.code ?? 'INVALID', check.message ?? 'Operación no válida.');
+  next.resources = addResources(next.resources, check.cost, -1);
+  next.researchJob = { tech, targetLevel: check.targetLevel, startedAt: now, endsAt: now + check.timeSec * 1000 };
+  const ledger: LedgerEntry[] = [
+    { requestId: reqId, reason: 'research_start', delta: { ...costDelta(check.cost), tech, level: check.targetLevel }, balanceAfter: next.resources },
+  ];
+  return { city: next, ledger, timeSec: check.timeSec };
+}
+
+/** Valida y encola una tanda de entrenamiento en el Cuartel. */
+export function startTraining(city: CityState, unit: UnitType, count: number, reqId: string, now: number, opts: RuleOptions) {
+  const next = settleResources(structuredClone(city), now, opts.gameSpeed);
+  const check = checkTrain(next, unit, count, { gameSpeed: opts.gameSpeed });
+  if (!check.ok) throw new GameError(check.code ?? 'INVALID', check.message ?? 'Operación no válida.');
+  next.resources = addResources(next.resources, check.cost, -1);
+  // Las tandas se entrenan una detrás de otra.
+  const startedAt = Math.max(now, ...next.training.map((b) => b.endsAt));
+  next.training = [...next.training, { unit, count, startedAt, endsAt: startedAt + check.timeSec * 1000 }];
+  const ledger: LedgerEntry[] = [
+    { requestId: reqId, reason: 'train_start', delta: { ...costDelta(check.cost), unit, count }, balanceAfter: next.resources },
+  ];
+  return { city: next, ledger, timeSec: check.timeSec };
 }
 
 /** Valida e inicia la mejora de un edificio. Lanza GameError si no es válida. */
@@ -104,8 +189,7 @@ export function startUpgrade(
     ...next.buildings[type],
     construction: { targetLevel: check.targetLevel, startedAt: now, endsAt: now + check.timeSec * 1000 },
   };
-  const delta: LedgerEntry['delta'] = { building: type, level: check.targetLevel };
-  for (const k of RESOURCE_KEYS) if (check.cost[k]) delta[k] = -check.cost[k]!;
+  const delta: LedgerEntry['delta'] = { ...costDelta(check.cost), building: type, level: check.targetLevel };
   const ledger: LedgerEntry[] = [{ requestId: reqId, reason: 'construction_start', delta, balanceAfter: next.resources }];
   return { city: next, ledger, targetLevel: check.targetLevel, timeSec: check.timeSec };
 }
@@ -148,10 +232,13 @@ export function toCityDTO(city: CityState, now: number, opts: RuleOptions & { vi
   return {
     ...rest,
     resources: Object.fromEntries(RESOURCE_KEYS.map((k) => [k, Math.floor(view.resources[k])])) as Resources,
-    ratesPerHour: perHour(passiveRates()),
+    ratesPerHour: perHour(passiveRates(view)),
     harvestPerHour: perHour(harvestRates(view)),
     capacity: storageCapacity(view),
     queueSlots: queueSlots(opts.vipLevel),
+    upkeepPerHour: Math.round(troopUpkeep(view.troops, view.research) * opts.gameSpeed),
+    defense: cityDefense({ wall: view.buildings.wall.level, watchtower: view.buildings.watchtower.level }, view.troops, view.research),
+    attack: armyAttack(view.troops, view.research),
   };
 }
 

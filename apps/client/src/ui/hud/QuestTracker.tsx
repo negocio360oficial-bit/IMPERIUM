@@ -8,7 +8,9 @@ import {
   harvestCap,
   isProducer,
   pendingHarvest,
+  questBuilding,
   questDone,
+  questProgress,
   type QuestReward,
 } from '@imperium/shared';
 import { toScene } from '../../game/bridge';
@@ -52,13 +54,14 @@ export function QuestTracker() {
   const quest = currentQuest(player.questsClaimed);
   const ready = BUILDING_TYPES.filter((t) => {
     const b = city.buildings[t];
-    return isProducer(t) && b.level > 0 && pendingHarvest(b, now, speed) >= Math.max(1, harvestCap(t, b.level) * 0.05);
+    return isProducer(t) && b.level > 0 && pendingHarvest(b, now, speed, city.research) >= Math.max(1, harvestCap(t, b.level, city.research) * 0.05);
   });
 
   const go = () => {
     if (!quest) return;
-    toScene.emit('focus', quest.goal.building);
-    useGame.getState().openPanel({ kind: 'building', type: quest.goal.building });
+    const target = questBuilding(quest);
+    toScene.emit('focus', target);
+    useGame.getState().openPanel({ kind: 'building', type: target });
   };
   const claim = async () => {
     if (!quest) return;
@@ -73,7 +76,7 @@ export function QuestTracker() {
   };
 
   const done = quest ? questDone(quest, city) : false;
-  const lvl = quest ? city.buildings[quest.goal.building].level : 0;
+  const prog = quest ? questProgress(quest, city) : null;
   const step = quest ? QUESTS.indexOf(quest) + 1 : QUESTS.length;
 
   return (
@@ -94,7 +97,7 @@ export function QuestTracker() {
           <div className={s.questBody}>
             <div className={s.questTitle}>{quest.title}</div>
             <div className={s.questProgress}>
-              {done ? '¡Objetivo cumplido!' : `Nivel actual: ${lvl} / ${quest.goal.level}`}
+              {done ? '¡Objetivo cumplido!' : `${prog!.label}: ${fmt(prog!.current)} / ${fmt(prog!.target)}`}
             </div>
             <RewardList reward={quest.reward} />
           </div>

@@ -1,6 +1,7 @@
 import { useGame } from '../../state/gameStore';
 import { BuildingPanel } from './BuildingPanel';
 import { BuildList } from './BuildList';
+import { ArmyPanel, ResearchPanel } from './MilitaryPanels';
 import { ProfilePanel, QuestsPanel } from './ProgressPanels';
 import { EventsModal, NotificationsPanel, ResourcePanel, SettingsPanel } from './MiscPanels';
 
@@ -27,5 +28,9 @@ export function PanelHost() {
       return <ProfilePanel />;
     case 'quests':
       return <QuestsPanel />;
+    case 'research':
+      return <ResearchPanel />;
+    case 'army':
+      return <ArmyPanel />;
   }
 }

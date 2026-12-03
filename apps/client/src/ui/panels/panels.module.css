@@ -84,3 +84,17 @@
 .dim { opacity: .55; }
 .questNum { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: rgba(0,0,0,.35); border: 1px solid rgba(211,154,42,.6); color: #f3dfa6; font-weight: 700; }
 .grow { flex: 1; min-width: 0; }
+
+/* Fase 2: Academia y Cuartel */
+.cost.small { padding: 2px 8px 2px 3px; font-size: 13px; }
+.row .costs { margin-top: 6px; }
+.tag.ready, .tag.busy, .tag.locked { margin-left: 4px; }
+.trainForm { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.trainForm input[type='range'] { flex: 1; min-width: 120px; accent-color: #d39a2a; }
+.countInput { width: 78px; padding: 5px 6px; border-radius: 6px; border: 1px solid #5a4220; background: #0d0a07; color: var(--text); font-weight: 700; }
+.section h3 svg { vertical-align: -4px; }
+.linkBtn { margin-top: 12px; }
+@media (max-width: 560px) {
+  .row { flex-wrap: wrap; }
+  .row > .btn { width: 100%; }
+}

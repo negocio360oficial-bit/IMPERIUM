@@ -1,4 +1,6 @@
 import {
+  emptyResearch,
+  emptyTroops,
   BUILDING_TYPES,
   newBuilding,
   type BuildingType,
@@ -128,6 +130,13 @@ export function starterProfile(kind: 'demo' | 'fresh', cityName: string, now: nu
       resources: { ...(kind === 'demo' ? DEMO_RESOURCES : FRESH_RESOURCES) },
       resourcesAt: now,
       buildings,
+      research:
+        kind === 'demo'
+          ? { ...emptyResearch(), agriculture: 6, forestry: 6, masonry: 5, mining: 4, taxation: 5, architecture: 4, drills: 3, weaponry: 3, armor: 3, fortification: 4, rationing: 2 }
+          : emptyResearch(),
+      researchJob: null,
+      troops: kind === 'demo' ? { spearman: 800, archer: 500, cavalry: 200 } : emptyTroops(),
+      training: [],
     },
   };
 }

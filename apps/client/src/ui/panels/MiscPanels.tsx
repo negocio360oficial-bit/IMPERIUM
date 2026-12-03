@@ -157,7 +157,8 @@ export function ResourcePanel({ resKey }: { resKey: ResourceKey | 'gems' }) {
     <Modal title={RESOURCE_LABELS[resKey]} onClose={close} icon={<Icon size={30} />}>
       <div className={p.stats}>
         <div className={p.stat}><small>Reservas</small><b>{fmt(res[resKey])}</b></div>
-        <div className={p.stat}><small>Automática</small><b>+{fmt(rate)}/h</b></div>
+        <div className={p.stat}><small>Automática</small><b className={rate < 0 ? p.err : undefined}>{rate < 0 ? `−${fmt(-rate)}` : `+${fmt(rate)}`}/h</b></div>
+        {resKey === 'food' && city.upkeepPerHour > 0 && <div className={p.stat}><small>Consumo del ejército</small><b>−{fmt(city.upkeepPerHour)}/h</b></div>}
         <div className={p.stat}><small>Al recolectar</small><b>+{fmt(harvest)}/h</b></div>
         <div className={p.stat}><small>Capacidad</small><b>{fmt(city.capacity)}</b></div>
         <div className={p.stat}><small>Lleno en</small><b>{full ? 'Almacén lleno' : rate > 0 ? fmtDuration(toFull) : '—'}</b></div>
@@ -166,6 +167,12 @@ export function ResourcePanel({ resKey }: { resKey: ResourceKey | 'gems' }) {
         El castillo aporta una producción automática. {producers.length ? `${producers.map((t) => `${BUILDINGS[t].name} (Nv. ${city.buildings[t].level})`).join(', ')} acumula hasta ${HARVEST_CAP_HOURS} h de producción: toca la burbuja sobre el edificio para recolectarla.` : ''}{' '}
         Mejora el Almacén para aumentar la capacidad. El servidor calcula la producción real.
       </p>
+      {resKey === 'food' && rate < 0 && (
+        <p className={p.err}>
+          Tu ejército come más de lo que produce el castillo. Las reservas bajarán hasta 0 (no por debajo); recolecta las granjas o
+          investiga Intendencia. Por ahora no hay deserción por hambre.
+        </p>
+      )}
     </Modal>
   );
 }

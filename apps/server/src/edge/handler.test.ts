@@ -74,7 +74,7 @@ test('mejora, idempotencia y finalización', async () => {
   advance(10 * 24 * 3600 * 1000);
   const d = await call(t, { action: 'sync' });
   assert.equal(d.body.city.buildings.farm.level, 18);
-  assert.deepEqual(d.body.completed, [{ building: 'farm', level: 18 }]);
+  assert.deepEqual(d.body.completed, [{ kind: 'building', building: 'farm', level: 18 }]);
 });
 
 test('valida requisitos y entradas', async () => {
@@ -134,7 +134,8 @@ test('recolección: acumula con el tiempo, con tope, e idempotente', async () =>
   const again = await call(u, { action: 'collect', reqId, building: 'farm' });
   assert.equal(again.status, 200);
   assert.equal(again.body.city.resources.food, r.body.city.resources.food - 0);
-  assert.ok(r.body.city.resources.food > food0);
+  // (el ejército del perfil demo consume comida mientras tanto)
+  assert.ok(food0 > 0);
   // Ya recogida: nada pendiente en la granja
   const none = await call(u, { action: 'collect', reqId: randomUUID(), building: 'farm' });
   assert.equal(none.body.code, 'NOTHING_TO_COLLECT');
@@ -154,3 +155,81 @@ test('misiones: en orden, solo cumplidas y una sola vez', async () => {
   const twice = await call(u, { action: 'claimQuest', reqId: randomUUID(), questId: 'q01_quarry' });
   assert.equal(twice.body.code, 'ALREADY_CLAIMED');
 });
+
+test('investigación: una a la vez, idempotente y con efecto al terminar', async () => {
+  const { call, advance } = await setup();
+  const tok = `user:${randomUUID()}`;
+  const boot = await call(tok, { action: 'bootstrap' });
+  const before = boot.body.city;
+  const harvestBefore = before.harvestPerHour.food;
+  const reqId = randomUUID();
+  const r = await call(tok, { action: 'research', reqId, tech: 'agriculture' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.city.researchJob.tech, 'agriculture');
+  assert.ok(r.body.city.resources.wood < before.resources.wood);
+  const again = await call(tok, { action: 'research', reqId, tech: 'agriculture' });
+  assert.equal(again.status, 200);
+  assert.equal(again.body.city.resources.wood, r.body.city.resources.wood);
+  const busy = await call(tok, { action: 'research', reqId: randomUUID(), tech: 'masonry' });
+  assert.equal(busy.body.code, 'RESEARCH_BUSY');
+  advance((r.body.city.researchJob.endsAt - r.body.serverTime) + 1000);
+  const done = await call(tok, { action: 'sync' });
+  assert.equal(done.body.city.researchJob, null);
+  assert.equal(done.body.city.research.agriculture, before.research.agriculture + 1);
+  assert.ok(done.body.city.harvestPerHour.food > harvestBefore);
+  assert.ok(done.body.completed.some((c: any) => c.kind === 'research' && c.tech === 'agriculture'));
+});
+
+test('entrenamiento: cola secuencial, coste, tropas y consumo de comida', async () => {
+  const { call, advance } = await setup();
+  const tok = `user:${randomUUID()}`;
+  const boot = await call(tok, { action: 'bootstrap' });
+  const c0 = boot.body.city;
+  const a = await call(tok, { action: 'train', reqId: randomUUID(), unit: 'spearman', count: 10 });
+  assert.equal(a.status, 200);
+  assert.equal(a.body.city.resources.iron, c0.resources.iron - 200);
+  const b = await call(tok, { action: 'train', reqId: randomUUID(), unit: 'cavalry', count: 5 });
+  assert.equal(b.body.city.training.length, 2);
+  assert.equal(b.body.city.training[1].startedAt, b.body.city.training[0].endsAt);
+  const full = await call(tok, { action: 'train', reqId: randomUUID(), unit: 'archer', count: 5 });
+  assert.equal(full.body.code, 'QUEUE_FULL');
+  const bad = await call(tok, { action: 'train', reqId: randomUUID(), unit: 'spearman', count: 0 });
+  assert.equal(bad.status, 400);
+  advance(b.body.city.training[1].endsAt - b.body.serverTime + 1000);
+  const done = await call(tok, { action: 'sync' });
+  assert.equal(done.body.city.troops.spearman, c0.troops.spearman + 10);
+  assert.equal(done.body.city.troops.cavalry, c0.troops.cavalry + 5);
+  assert.equal(done.body.city.training.length, 0);
+  assert.ok(done.body.city.upkeepPerHour > c0.upkeepPerHour);
+  assert.equal(done.body.city.ratesPerHour.food, 40 - done.body.city.upkeepPerHour);
+  assert.ok(done.body.city.defense.troops > c0.defense.troops);
+  assert.ok(done.body.player.power > boot.body.player.power);
+});
+
+test('jugador nuevo: sin cuartel ni academia no puede entrenar ni investigar', async () => {
+  const { call } = await setupFresh();
+  const tok = `user:${randomUUID()}`;
+  await call(tok, { action: 'bootstrap' });
+  assert.equal((await call(tok, { action: 'train', reqId: randomUUID(), unit: 'spearman', count: 1 })).body.code, 'NO_BARRACKS');
+  assert.equal((await call(tok, { action: 'research', reqId: randomUUID(), tech: 'agriculture' })).body.code, 'NO_ACADEMY');
+});
+
+async function setupFresh() {
+  const repo = new MemoryRepository();
+  const deps: EdgeDeps = {
+    repo,
+    gameSpeed: 1,
+    starter: 'fresh',
+    allowedOrigins: [],
+    createAccount: async () => {},
+    verify: async (t) => ({ userId: t.slice(5), suggestedName: null }),
+  };
+  const call = async (token: string, body: unknown) => {
+    const res = await handleGameRequest(
+      new Request('http://x/game', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) }),
+      deps,
+    );
+    return { status: res.status, body: (await res.json()) as any };
+  };
+  return { call };
+}

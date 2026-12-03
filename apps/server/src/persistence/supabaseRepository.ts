@@ -3,6 +3,10 @@ import {
   BUILDING_TYPES,
   RESOURCE_KEYS,
   isBuildingType,
+  isTechId,
+  normalizeResearch,
+  normalizeTraining,
+  normalizeTroops,
   newBuilding,
   type BuildingState,
   type CityState,
@@ -90,7 +94,28 @@ function toCity(r: Row): CityState {
     resources,
     resourcesAt: ms(r.resources_at),
     buildings,
+    research: normalizeResearch(r.research),
+    researchJob: toResearchJob(r.research_job),
+    troops: normalizeTroops(r.troops),
+    training: normalizeTraining(r.training),
     version: num(r.version),
+  };
+}
+
+function toResearchJob(raw: unknown): CityState['researchJob'] {
+  if (!raw || typeof raw !== 'object') return null;
+  const j = raw as Record<string, unknown>;
+  if (!isTechId(j.tech)) return null;
+  return { tech: j.tech, targetLevel: num(j.targetLevel), startedAt: num(j.startedAt), endsAt: num(j.endsAt) };
+}
+
+/** Estado de investigación y ejército tal como se guarda (JSON validado por el servidor). */
+function militaryPayload(city: Pick<CityState, 'research' | 'researchJob' | 'troops' | 'training'>) {
+  return {
+    research: city.research,
+    researchJob: city.researchJob,
+    troops: city.troops,
+    training: city.training.map((b) => ({ unit: b.unit, count: b.count, startedAt: b.startedAt, endsAt: b.endsAt })),
   };
 }
 
@@ -154,6 +179,8 @@ export class SupabaseRepository implements GameRepository {
         name: input.city.name,
         resources: intResources(input.city.resources),
         resources_at: iso(input.city.resourcesAt),
+        research: input.city.research,
+        troops: input.city.troops,
       },
       p_buildings: buildingsPayload(input.city),
     });
@@ -193,6 +220,7 @@ export class SupabaseRepository implements GameRepository {
       p_xp_delta: xpDelta,
       p_gems_delta: gemsDelta ?? 0,
       p_quest: questId ?? null,
+      p_military: militaryPayload(city),
     });
     if (error) {
       if (error.message.includes('version_conflict')) throw new VersionConflictError();

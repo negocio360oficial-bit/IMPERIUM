@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { BUILDING_TYPES, type BuildingType } from './buildings.js';
 import type { CityState } from './economy.js';
+import { UNIT_TYPES, type DefenseBreakdown, type UnitType } from './military.js';
+import { TECH_IDS, type TechId } from './research.js';
 import type { Resources } from './resources.js';
 
 /**
@@ -20,6 +22,8 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('city.upgrade'), reqId, building: z.enum(BUILDING_TYPES) }),
   z.object({ type: z.literal('city.collect'), reqId, building: z.enum(BUILDING_TYPES).optional() }),
   z.object({ type: z.literal('quest.claim'), reqId, questId: z.string().min(1).max(40) }),
+  z.object({ type: z.literal('city.research'), reqId, tech: z.enum(TECH_IDS) }),
+  z.object({ type: z.literal('city.train'), reqId, unit: z.enum(UNIT_TYPES), count: z.number().int().min(1).max(1000) }),
   z.object({
     type: z.literal('chat.send'),
     reqId,
@@ -66,7 +70,19 @@ export interface CityDTO extends Omit<CityState, 'playerId'> {
   harvestPerHour: Resources;
   capacity: number;
   queueSlots: number;
+  /** Comida por hora que consume el ejército (con velocidad; ya restada en `ratesPerHour.food`). */
+  upkeepPerHour: number;
+  /** Defensa de la ciudad (muralla, torre y tropas). */
+  defense: DefenseBreakdown;
+  /** Ataque total del ejército en casa. */
+  attack: number;
 }
+
+/** Algo que terminó mientras el jugador no miraba (o justo ahora). */
+export type CompletedEvent =
+  | { kind: 'building'; building: BuildingType; level: number }
+  | { kind: 'research'; tech: TechId; level: number }
+  | { kind: 'training'; unit: UnitType; count: number };
 
 export type GameEventKind = 'invasion' | 'season' | 'pass' | 'tournament' | 'special';
 
@@ -117,11 +133,7 @@ export type ServerMessage =
   | { type: 'city'; serverTime: number; city: CityDTO }
   | { type: 'player'; player: PlayerDTO }
   | { type: 'chat'; message: ChatMessageDTO }
-  | {
-      type: 'construction.completed';
-      building: BuildingType;
-      level: number;
-    }
+  | { type: 'completed'; event: CompletedEvent }
   | { type: 'result'; reqId: string; ok: true; gained?: Partial<Resources> }
   | { type: 'result'; reqId: string; ok: false; code: string; message: string }
   | { type: 'error'; code: string; message: string };
@@ -135,6 +147,8 @@ export const EdgeRequestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('upgrade'), reqId, building: z.enum(BUILDING_TYPES) }),
   z.object({ action: z.literal('collect'), reqId, building: z.enum(BUILDING_TYPES).optional() }),
   z.object({ action: z.literal('claimQuest'), reqId, questId: z.string().min(1).max(40) }),
+  z.object({ action: z.literal('research'), reqId, tech: z.enum(TECH_IDS) }),
+  z.object({ action: z.literal('train'), reqId, unit: z.enum(UNIT_TYPES), count: z.number().int().min(1).max(1000) }),
   z.object({
     action: z.literal('chat'),
     reqId,
@@ -148,13 +162,13 @@ export interface EdgeState {
   serverTime: number;
   player: PlayerDTO;
   city: CityDTO;
-  /** Obras completadas durante esta petición (para notificar al jugador). */
-  completed: { building: BuildingType; level: number }[];
+  /** Obras, investigaciones y tandas completadas durante esta petición. */
+  completed: CompletedEvent[];
 }
 
 export type EdgeResponse =
   | ({ ok: true; action: 'bootstrap'; world: WorldDTO; events: GameEventDTO[]; chat: ChatMessageDTO[] } & EdgeState)
-  | ({ ok: true; action: 'sync' | 'upgrade' | 'collect' | 'claimQuest'; gained?: Partial<Resources> } & EdgeState)
+  | ({ ok: true; action: 'sync' | 'upgrade' | 'collect' | 'claimQuest' | 'research' | 'train'; gained?: Partial<Resources> } & EdgeState)
   | { ok: true; action: 'chat'; message: ChatMessageDTO }
   | ({ ok: false; code: string; message: string } & Partial<EdgeState>);
 

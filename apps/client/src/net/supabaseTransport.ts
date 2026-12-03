@@ -1,14 +1,15 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import {
-  BUILDINGS,
   BUILDING_TYPES,
   type BuildingType,
   type ChatMessageDTO,
   type EdgeRequest,
   type EdgeResponse,
   type EdgeState,
+  type TechId,
+  type UnitType,
 } from '@imperium/shared';
-import { audio } from '../audio/audio';
+import { notifyCompleted } from './completed';
 import { supabase } from '../auth/session';
 import { useGame } from '../state/gameStore';
 import type { GameTransport, Result } from './transport';
@@ -98,8 +99,7 @@ export class SupabaseTransport implements GameTransport {
   }
 
   private notifyCompleted(list: EdgeState['completed']) {
-    for (const c of list) useGame.getState().notify(`${BUILDINGS[c.building].name} ha alcanzado el nivel ${c.level}.`, 'success');
-    if (list.length) audio.play('complete');
+    notifyCompleted(list);
   }
 
   /** Programa una sincronización justo cuando vence la próxima obra. */
@@ -107,7 +107,11 @@ export class SupabaseTransport implements GameTransport {
     if (this.syncTimer) window.clearTimeout(this.syncTimer);
     const { city, clockOffset } = useGame.getState();
     if (!city) return;
-    const ends = BUILDING_TYPES.map((t) => city.buildings[t].construction?.endsAt).filter((v): v is number => !!v);
+    const ends = [
+      ...BUILDING_TYPES.map((t) => city.buildings[t].construction?.endsAt),
+      city.researchJob?.endsAt,
+      ...city.training.map((b) => b.endsAt),
+    ].filter((v): v is number => !!v);
     if (ends.length === 0) return;
     const next = Math.min(...ends) - (Date.now() + clockOffset);
     this.syncTimer = window.setTimeout(() => void this.sync(), Math.max(300, next + 400));
@@ -162,6 +166,14 @@ export class SupabaseTransport implements GameTransport {
 
   claimQuest(questId: string): Promise<Result> {
     return this.act({ action: 'claimQuest', reqId: crypto.randomUUID(), questId });
+  }
+
+  research(tech: TechId): Promise<Result> {
+    return this.act({ action: 'research', reqId: crypto.randomUUID(), tech });
+  }
+
+  train(unit: UnitType, count: number): Promise<Result> {
+    return this.act({ action: 'train', reqId: crypto.randomUUID(), unit, count });
   }
 
   /** Acción que modifica la ciudad: aplica el estado devuelto (también en error). */

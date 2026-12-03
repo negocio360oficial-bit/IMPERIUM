@@ -69,12 +69,21 @@ export interface ChatRecord {
   at: number;
 }
 
-export type LedgerReason = 'starter_grant' | 'construction_start' | 'construction_complete' | 'collect' | 'quest_reward';
+export type LedgerReason =
+  | 'starter_grant'
+  | 'construction_start'
+  | 'construction_complete'
+  | 'collect'
+  | 'quest_reward'
+  | 'research_start'
+  | 'research_complete'
+  | 'train_start'
+  | 'train_complete';
 
 export interface LedgerEntry {
   requestId: string | null;
   reason: LedgerReason;
-  delta: Partial<Resources> & { building?: string; level?: number };
+  delta: Partial<Resources> & { building?: string; level?: number; tech?: string; unit?: string; count?: number };
   balanceAfter: Resources;
 }
 
