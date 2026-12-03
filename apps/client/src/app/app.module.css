@@ -1,0 +1,47 @@
+.root { position: fixed; inset: 0; overflow: hidden; background: #14110d; }
+.stage { position: absolute; inset: 0; }
+.stage canvas { display: block; touch-action: none; }
+
+/* Pantalla de carga / acceso */
+.splash {
+  position: absolute; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px;
+  background:
+    radial-gradient(ellipse at 50% 30%, rgba(160, 110, 40, .25), transparent 60%),
+    linear-gradient(180deg, #1d1710, #0c0906);
+}
+.logo { font-family: var(--font-title); font-weight: 800; font-size: clamp(40px, 8vw, 76px); letter-spacing: .14em; color: var(--gold-bright);
+  text-shadow: 0 3px 0 #3a2408, 0 0 30px rgba(255, 190, 90, .35); text-align: center; margin: 0; }
+.tagline { text-align: center; color: var(--text-dim); margin: 4px 0 24px; font-size: 17px; }
+.loadBox { width: min(420px, 100%); text-align: center; }
+.bar { height: 12px; border-radius: 6px; background: #0d0a07; border: 1px solid #5a4220; overflow: hidden; margin: 14px 0 8px; }
+.barFill { height: 100%; background: linear-gradient(180deg, #ffe08a, #d39a2a); transition: width .25s; }
+.loadText { color: var(--text-dim); min-height: 1.4em; }
+
+.authCard { width: min(400px, 100%); padding: 20px 22px 22px; }
+.tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+.tab { flex: 1; padding: 8px; border-radius: 6px; border: 1px solid #5a4220; background: #15110d; font-family: var(--font-title); font-weight: 700; color: var(--text-dim); }
+.tab.on { background: linear-gradient(180deg, #4a3a22, #241a0e); color: var(--gold-bright); border-color: var(--gold-dark); }
+.field { display: block; margin-bottom: 10px; }
+.field span { display: block; font-size: 13px; color: var(--text-dim); margin-bottom: 4px; }
+.field input { width: 100%; padding: 9px 11px; border-radius: 6px; border: 1px solid #5a4220; background: #0d0a07; color: var(--text); }
+.field input:focus { border-color: var(--gold); outline: none; }
+.error { color: #ff9a8a; font-weight: 600; margin: 6px 0 10px; }
+.ok { color: #9be07a; font-weight: 600; margin: 6px 0 10px; line-height: 1.4; }
+.submit { width: 100%; margin-top: 4px; }
+.fine { color: var(--text-faint); font-size: 12.5px; margin-top: 12px; line-height: 1.4; text-align: center; }
+
+/* Pantallas de módulo */
+.screen { position: absolute; inset: 0; z-index: 9; padding: 118px 24px 24px 132px; overflow: auto;
+  background: radial-gradient(ellipse at 50% 20%, rgba(60, 40, 18, .96), rgba(14, 11, 8, .985) 70%); }
+.screenInner { max-width: 980px; margin: 0 auto; }
+.screenHead { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.screenHead h1 { margin: 0; font-size: 30px; flex: 1; }
+.realm { width: 100%; aspect-ratio: 16 / 10; border-radius: 10px; border: 2px solid var(--gold-dark); display: block; box-shadow: var(--shadow); }
+.legend { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin-top: 14px; }
+.kingdom { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 6px; background: rgba(0,0,0,.35); border: 1px solid rgba(138,106,52,.35); }
+.kingdom.own { border-color: var(--gold); }
+.swatch { width: 16px; height: 16px; border-radius: 3px; border: 1px solid #000; flex: none; }
+.kingdom small { color: var(--text-faint); display: block; }
+.soon { padding: 18px; line-height: 1.5; }
+.soon ul { margin: 8px 0 0; padding-left: 20px; color: var(--text-dim); }
+@media (max-width: 820px) { .screen { padding: 100px 12px 90px 12px; } }
