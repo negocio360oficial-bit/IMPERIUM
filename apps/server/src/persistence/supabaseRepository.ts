@@ -1,0 +1,306 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  BUILDING_TYPES,
+  RESOURCE_KEYS,
+  isBuildingType,
+  type BuildingState,
+  type CityState,
+  type Resources,
+} from '@imperium/shared';
+import {
+  DuplicateRequestError,
+  NameTakenError,
+  VersionConflictError,
+  type ChatRecord,
+  type CommitInput,
+  type GameEventRecord,
+  type GameRepository,
+  type KingdomRecord,
+  type NewPlayerInput,
+  type PlayerRecord,
+} from './repository.js';
+
+/**
+ * Persistencia en Supabase/PostgreSQL usando la clave secreta del servidor.
+ *
+ * Las escrituras críticas usan funciones SQL (`imperium_commit_city`,
+ * `imperium_create_player`) que se ejecutan en una única transacción y solo
+ * pueden ser invocadas por el rol `service_role`.
+ */
+
+type Row = Record<string, unknown>;
+const num = (v: unknown) => Number(v ?? 0);
+const ms = (v: unknown) => (v ? new Date(String(v)).getTime() : 0);
+const iso = (v: number | null | undefined) => (v ? new Date(v).toISOString() : null);
+
+function fail(context: string, error: { message: string; code?: string } | null): never {
+  throw new Error(`[supabase] ${context}: ${error?.message ?? 'error desconocido'}`);
+}
+
+function toPlayer(r: Row): PlayerRecord {
+  return {
+    id: String(r.id),
+    name: String(r.display_name),
+    title: String(r.title),
+    xp: num(r.xp),
+    vipLevel: num(r.vip_level),
+    gems: num(r.gems),
+    kingdomId: (r.kingdom_id as string | null) ?? null,
+    allianceId: (r.alliance_id as string | null) ?? null,
+  };
+}
+
+function toKingdom(r: Row): KingdomRecord {
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    kind: r.kind as KingdomRecord['kind'],
+    color: String(r.color),
+    x: num(r.map_x),
+    y: num(r.map_y),
+    power: num(r.power),
+    ownerId: (r.owner_id as string | null) ?? null,
+  };
+}
+
+function toCity(r: Row): CityState {
+  const resources = Object.fromEntries(RESOURCE_KEYS.map((k) => [k, num(r[k])])) as Resources;
+  const buildings = Object.fromEntries(
+    BUILDING_TYPES.map((t) => [t, { type: t, level: 0, construction: null } satisfies BuildingState]),
+  ) as CityState['buildings'];
+  for (const b of (r.city_buildings as Row[] | null) ?? []) {
+    if (!isBuildingType(b.building_type)) continue;
+    buildings[b.building_type] = {
+      type: b.building_type,
+      level: num(b.level),
+      construction: b.target_level
+        ? { targetLevel: num(b.target_level), startedAt: ms(b.construction_started_at), endsAt: ms(b.construction_ends_at) }
+        : null,
+    };
+  }
+  return {
+    id: String(r.id),
+    playerId: String(r.player_id),
+    name: String(r.name),
+    resources,
+    resourcesAt: ms(r.resources_at),
+    buildings,
+    version: num(r.version),
+  };
+}
+
+function buildingsPayload(city: Pick<CityState, 'buildings'>) {
+  return BUILDING_TYPES.map((t) => {
+    const b = city.buildings[t];
+    return {
+      type: t,
+      level: b.level,
+      targetLevel: b.construction?.targetLevel ?? null,
+      startedAt: iso(b.construction?.startedAt),
+      endsAt: iso(b.construction?.endsAt),
+    };
+  });
+}
+
+function intResources(r: Resources) {
+  return Object.fromEntries(RESOURCE_KEYS.map((k) => [k, Math.floor(r[k])]));
+}
+
+export class SupabaseRepository implements GameRepository {
+  readonly kind = 'supabase' as const;
+  constructor(private readonly db: SupabaseClient) {}
+
+  async getPlayer(id: string) {
+    const { data, error } = await this.db.from('players').select('*').eq('id', id).maybeSingle();
+    if (error) fail('getPlayer', error);
+    return data ? toPlayer(data) : null;
+  }
+
+  async isNameTaken(name: string) {
+    const { count, error } = await this.db
+      .from('players')
+      .select('id', { count: 'exact', head: true })
+      .ilike('display_name', name.replace(/[%_\\]/g, (c) => `\\${c}`));
+    if (error) fail('isNameTaken', error);
+    return (count ?? 0) > 0;
+  }
+
+  async createPlayer(input: NewPlayerInput) {
+    const { error } = await this.db.rpc('imperium_create_player', {
+      p_player: {
+        id: input.player.id,
+        display_name: input.player.name,
+        title: input.player.title,
+        xp: input.player.xp,
+        vip_level: input.player.vipLevel,
+        gems: input.player.gems,
+      },
+      p_kingdom: {
+        name: input.kingdom.name,
+        kind: input.kingdom.kind,
+        color: input.kingdom.color,
+        map_x: input.kingdom.x,
+        map_y: input.kingdom.y,
+        power: input.kingdom.power,
+      },
+      p_city: {
+        name: input.city.name,
+        resources: intResources(input.city.resources),
+        resources_at: iso(input.city.resourcesAt),
+      },
+      p_buildings: buildingsPayload(input.city),
+    });
+    if (error) {
+      if (error.code === '23505') throw new NameTakenError();
+      fail('createPlayer', error);
+    }
+    const player = await this.getPlayer(input.player.id);
+    const city = await this.getCityByPlayer(input.player.id);
+    if (!player || !city) throw new Error('[supabase] jugador creado pero no encontrado');
+    return { player, city };
+  }
+
+  async getCityByPlayer(playerId: string) {
+    const { data, error } = await this.db
+      .from('cities')
+      .select('*, city_buildings(*)')
+      .eq('player_id', playerId)
+      .maybeSingle();
+    if (error) fail('getCityByPlayer', error);
+    return data ? toCity(data) : null;
+  }
+
+  async commitCity({ city, expectedVersion, ledger, xpDelta }: CommitInput) {
+    const { data, error } = await this.db.rpc('imperium_commit_city', {
+      p_city_id: city.id,
+      p_expected_version: expectedVersion,
+      p_resources: intResources(city.resources),
+      p_resources_at: iso(city.resourcesAt),
+      p_buildings: buildingsPayload(city),
+      p_ledger: ledger.map((l) => ({
+        requestId: l.requestId,
+        reason: l.reason,
+        delta: l.delta,
+        balanceAfter: intResources(l.balanceAfter),
+      })),
+      p_xp_delta: xpDelta,
+    });
+    if (error) {
+      if (error.message.includes('version_conflict')) throw new VersionConflictError();
+      if (error.code === '23505') throw new DuplicateRequestError();
+      fail('commitCity', error);
+    }
+    return Number(data);
+  }
+
+  async listKingdoms() {
+    const { data, error } = await this.db.from('kingdoms').select('*').limit(500);
+    if (error) fail('listKingdoms', error);
+    return (data ?? []).map(toKingdom);
+  }
+
+  async upsertBotKingdoms(list: Omit<KingdomRecord, 'id' | 'ownerId'>[]) {
+    const rows = list.map((k) => ({ name: k.name, kind: k.kind, color: k.color, map_x: k.x, map_y: k.y, power: k.power }));
+    const { error } = await this.db.from('kingdoms').upsert(rows, { onConflict: 'name', ignoreDuplicates: true });
+    if (error) fail('upsertBotKingdoms', error);
+  }
+
+  async getAlliance(id: string) {
+    const { data, error } = await this.db.from('alliances').select('id,name,tag').eq('id', id).maybeSingle();
+    if (error) fail('getAlliance', error);
+    return data ? { id: String(data.id), name: String(data.name), tag: String(data.tag) } : null;
+  }
+
+  async listActiveEvents(now: number) {
+    const nowIso = new Date(now).toISOString();
+    const { data, error } = await this.db
+      .from('game_events')
+      .select('*')
+      .lte('starts_at', nowIso)
+      .gt('ends_at', nowIso)
+      .order('ends_at');
+    if (error) fail('listActiveEvents', error);
+    return (data ?? []).map(
+      (r): GameEventRecord => ({
+        id: String(r.id),
+        kind: r.kind,
+        title: String(r.title),
+        subtitle: String(r.subtitle),
+        startsAt: ms(r.starts_at),
+        endsAt: ms(r.ends_at),
+        preview: Boolean(r.preview),
+        maxProgress: r.max_progress == null ? null : num(r.max_progress),
+      }),
+    );
+  }
+
+  async insertEvents(events: Omit<GameEventRecord, 'id'>[]) {
+    const rows = events.map((e) => ({
+      kind: e.kind,
+      title: e.title,
+      subtitle: e.subtitle,
+      starts_at: iso(e.startsAt),
+      ends_at: iso(e.endsAt),
+      preview: e.preview,
+      max_progress: e.maxProgress,
+    }));
+    const { error } = await this.db.from('game_events').insert(rows);
+    if (error) fail('insertEvents', error);
+  }
+
+  async insertChat(msg: Omit<ChatRecord, 'id' | 'at'>) {
+    const { data, error } = await this.db
+      .from('chat_messages')
+      .insert({
+        channel: msg.channel,
+        alliance_id: msg.allianceId,
+        sender_id: msg.senderId,
+        sender_name: msg.senderName,
+        sender_kind: msg.senderKind,
+        body: msg.text,
+      })
+      .select('id, created_at')
+      .single();
+    if (error) fail('insertChat', error);
+    return { ...msg, id: String(data.id), at: ms(data.created_at) };
+  }
+
+  async hasRequest(playerId: string, requestId: string) {
+    const { count, error } = await this.db
+      .from('resource_ledger')
+      .select('id', { count: 'exact', head: true })
+      .eq('player_id', playerId)
+      .eq('request_id', requestId);
+    if (error) fail('hasRequest', error);
+    return (count ?? 0) > 0;
+  }
+
+  async countChatSince(senderId: string, since: number) {
+    const { count, error } = await this.db
+      .from('chat_messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('sender_id', senderId)
+      .gte('created_at', new Date(since).toISOString());
+    if (error) fail('countChatSince', error);
+    return count ?? 0;
+  }
+
+  async recentChat(channel: 'world' | 'alliance', allianceId: string | null, limit: number) {
+    let q = this.db.from('chat_messages').select('*').eq('channel', channel);
+    q = allianceId ? q.eq('alliance_id', allianceId) : q.is('alliance_id', null);
+    const { data, error } = await q.order('created_at', { ascending: false }).limit(limit);
+    if (error) fail('recentChat', error);
+    return (data ?? []).reverse().map(
+      (r): ChatRecord => ({
+        id: String(r.id),
+        channel: r.channel,
+        allianceId: r.alliance_id ?? null,
+        senderId: r.sender_id ?? null,
+        senderName: String(r.sender_name),
+        senderKind: r.sender_kind,
+        text: String(r.body),
+        at: ms(r.created_at),
+      }),
+    );
+  }
+}

@@ -1,0 +1,206 @@
+import {
+  EdgeRequestSchema,
+  MAX_CHAT_LENGTH,
+  type CityState,
+  type EdgeResponse,
+  type EdgeState,
+} from '@imperium/shared';
+import {
+  DuplicateRequestError,
+  VersionConflictError,
+  type GameRepository,
+  type PlayerRecord,
+} from '../persistence/repository.js';
+import {
+  GameError,
+  completeDue,
+  createPlayer,
+  sanitizeChat,
+  startUpgrade,
+  toChatDTO,
+  toCityDTO,
+  toEventDTO,
+  toKingdomDTO,
+  toPlayerDTO,
+} from '../game/rules.js';
+import { WORLD_NAME } from '../world/worldData.js';
+
+/**
+ * Lógica HTTP del servidor autoritativo sin estado (Supabase Edge Function).
+ * Independiente del runtime: usa la API estándar Request/Response, por lo que
+ * se prueba en Node con MemoryRepository y se despliega en Deno.
+ *
+ * Cada petición: autentica → carga ciudad → completa obras vencidas → ejecuta
+ * la acción → confirma en BD (versionado optimista) → responde con el estado.
+ */
+
+export interface EdgeDeps {
+  repo: GameRepository;
+  /** Verifica el JWT de Supabase Auth y devuelve el usuario. */
+  verify(token: string): Promise<{ userId: string; suggestedName: string | null }>;
+  gameSpeed: number;
+  starter: 'demo' | 'fresh';
+  allowedOrigins: string[];
+  now?: () => number;
+}
+
+const CHAT_WINDOW_MS = 15_000;
+const CHAT_MAX_IN_WINDOW = 5;
+const MAX_BODY = 4096;
+
+export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<Response> {
+  const origin = req.headers.get('origin');
+  const cors: Record<string, string> = {
+    'Access-Control-Allow-Headers': 'authorization, content-type, apikey, x-client-info',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+  if (origin && deps.allowedOrigins.includes(origin)) cors['Access-Control-Allow-Origin'] = origin;
+  const json = (status: number, body: EdgeResponse) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+    });
+  const fail = (status: number, code: string, message: string, extra: Partial<EdgeState> = {}) =>
+    json(status, { ok: false, code, message, ...extra });
+
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+  if (req.method !== 'POST') return fail(405, 'METHOD', 'Método no permitido.');
+  if (origin && !cors['Access-Control-Allow-Origin']) return fail(403, 'ORIGIN', 'Origen no permitido.');
+
+  const auth = req.headers.get('authorization') ?? '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  let identity: { userId: string; suggestedName: string | null };
+  try {
+    identity = await deps.verify(token);
+  } catch {
+    return fail(401, 'AUTH', 'Sesión no válida. Vuelve a entrar.');
+  }
+
+  const raw = await req.text();
+  if (raw.length > MAX_BODY) return fail(413, 'TOO_LARGE', 'Petición demasiado grande.');
+  let parsed;
+  try {
+    parsed = EdgeRequestSchema.safeParse(JSON.parse(raw));
+  } catch {
+    return fail(400, 'BAD_REQUEST', 'JSON inválido.');
+  }
+  if (!parsed.success) return fail(400, 'BAD_REQUEST', 'Petición no válida.');
+  const body = parsed.data;
+  const now = deps.now ?? Date.now;
+  const { repo } = deps;
+  const opts = { gameSpeed: deps.gameSpeed };
+
+  try {
+    // ── Jugador ──────────────────────────────────────────────────────
+    let player: PlayerRecord | null = await repo.getPlayer(identity.userId);
+    let city: CityState | null = null;
+    if (!player) {
+      if (body.action !== 'bootstrap') return fail(409, 'NO_PLAYER', 'Jugador no inicializado.');
+      const created = await createPlayer(repo, identity.userId, identity.suggestedName, deps.starter);
+      player = created.player;
+      city = created.city;
+    } else {
+      city = await repo.getCityByPlayer(player.id);
+    }
+    if (!city) return fail(500, 'NO_CITY', 'No se encontró la ciudad.');
+
+    // ── Chat (no modifica la ciudad) ─────────────────────────────────
+    if (body.action === 'chat') {
+      if (body.channel === 'alliance' && !player.allianceId) throw new GameError('NO_ALLIANCE', 'No perteneces a ninguna alianza.');
+      const text = sanitizeChat(body.text, MAX_CHAT_LENGTH);
+      if (!text) throw new GameError('EMPTY', 'El mensaje está vacío.');
+      if ((await repo.countChatSince(player.id, now() - CHAT_WINDOW_MS)) >= CHAT_MAX_IN_WINDOW) {
+        throw new GameError('RATE_LIMITED', 'Estás enviando mensajes demasiado rápido.');
+      }
+      const rec = await repo.insertChat({
+        channel: body.channel,
+        allianceId: body.channel === 'alliance' ? player.allianceId : null,
+        senderId: player.id,
+        senderName: player.name,
+        senderKind: 'player',
+        text,
+      });
+      return json(200, { ok: true, action: 'chat', message: toChatDTO(rec) });
+    }
+
+    // ── Estado de la ciudad (con reintento ante conflicto de versión) ─
+    const completed: EdgeState['completed'] = [];
+    let xpGained = 0;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const t = now();
+        let working = city!;
+        const due = completeDue(working, t, opts);
+        if (due) {
+          const v = await repo.commitCity({ city: due.city, expectedVersion: working.version, ledger: due.ledger, xpDelta: due.xp });
+          working = { ...due.city, version: v };
+          completed.push(...due.completed);
+          xpGained += due.xp;
+          city = working;
+        }
+        if (body.action === 'upgrade' && !(await repo.hasRequest(player.id, body.reqId))) {
+          const up = startUpgrade(working, body.building, body.reqId, t, { ...opts, vipLevel: player.vipLevel });
+          const v = await repo.commitCity({ city: up.city, expectedVersion: working.version, ledger: up.ledger, xpDelta: 0 });
+          city = { ...up.city, version: v };
+        }
+        break;
+      } catch (e) {
+        if (e instanceof VersionConflictError && attempt < 2) {
+          city = await repo.getCityByPlayer(player.id);
+          if (!city) return fail(500, 'NO_CITY', 'No se encontró la ciudad.');
+          continue;
+        }
+        if (e instanceof DuplicateRequestError) {
+          // La misma petición ya se aplicó: se devuelve el estado actual (idempotencia).
+          city = (await repo.getCityByPlayer(player.id)) ?? city;
+          break;
+        }
+        throw e;
+      }
+    }
+    if (xpGained) player = { ...player, xp: player.xp + xpGained };
+
+    const kingdoms = await repo.listKingdoms();
+    const own = kingdoms.find((k) => k.id === player!.kingdomId);
+    const alliance = player.allianceId ? await repo.getAlliance(player.allianceId) : null;
+    const state: EdgeState = {
+      serverTime: now(),
+      player: toPlayerDTO(player, city!, own ? { id: own.id, name: own.name, color: own.color } : null, alliance),
+      city: toCityDTO(city!, now(), { ...opts, vipLevel: player.vipLevel }),
+      completed,
+    };
+
+    if (body.action === 'bootstrap') {
+      const [events, world, ally] = await Promise.all([
+        repo.listActiveEvents(now()),
+        repo.recentChat('world', null, 40),
+        player.allianceId ? repo.recentChat('alliance', player.allianceId, 40) : Promise.resolve([]),
+      ]);
+      return json(200, {
+        ok: true,
+        action: 'bootstrap',
+        ...state,
+        world: { name: WORLD_NAME, gameSpeed: deps.gameSpeed, kingdoms: kingdoms.map((k) => toKingdomDTO(k, player!.id)) },
+        events: events.map(toEventDTO),
+        chat: [...world, ...ally].sort((a, b) => a.at - b.at).map(toChatDTO),
+      });
+    }
+    return json(200, { ok: true, action: body.action, ...state });
+  } catch (e) {
+    if (e instanceof GameError) {
+      // Se adjunta el estado actual para que el cliente se resincronice.
+      let extra: Partial<EdgeState> = {};
+      try {
+        const p = await repo.getPlayer(identity.userId);
+        const c = p ? await repo.getCityByPlayer(p.id) : null;
+        if (p && c) extra = { serverTime: now(), city: toCityDTO(c, now(), { ...opts, vipLevel: p.vipLevel }) };
+      } catch {
+        /* sin estado adicional */
+      }
+      return fail(e.code === 'RATE_LIMITED' ? 429 : 422, e.code, e.message, extra);
+    }
+    console.error('[game] error interno', e instanceof Error ? e.message : String(e));
+    return fail(500, 'INTERNAL', 'Error interno del servidor.');
+  }
+}
