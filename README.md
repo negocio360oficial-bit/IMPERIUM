@@ -2,7 +2,7 @@
 
 Juego de estrategia medieval multijugador para navegador. Ciudad isométrica en Phaser, interfaz en React y lógica de juego autoritativa en servidor.
 
-- **Jugar:** https://negocio360oficial-bit.github.io/imperium/ (cuando el workflow de Pages se haya ejecutado en `main`).
+- **Jugar:** https://negocio360oficial-bit.github.io/IMPERIUM/ (cuando el workflow de Pages se haya ejecutado en `main`).
 - **Arquitectura y seguridad:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Estructura
