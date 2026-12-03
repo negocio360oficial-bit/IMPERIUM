@@ -1,0 +1,149 @@
+import { z } from 'zod';
+import { BUILDING_TYPES, type BuildingType } from './buildings.js';
+import type { CityState } from './economy.js';
+import type { Resources } from './resources.js';
+
+/**
+ * Protocolo WebSocket cliente <-> servidor de juego.
+ * Todo mensaje entrante se valida con Zod en el servidor antes de procesarse.
+ */
+export const PROTOCOL_VERSION = 1;
+export const MAX_CHAT_LENGTH = 240;
+export const MAX_MESSAGE_BYTES = 4096;
+
+const reqId = z.string().uuid();
+
+export const ClientMessageSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('hello'), token: z.string().min(10).max(4096), protocol: z.literal(PROTOCOL_VERSION) }),
+  z.object({ type: z.literal('ping'), t: z.number() }),
+  z.object({ type: z.literal('sync'), reqId }),
+  z.object({ type: z.literal('city.upgrade'), reqId, building: z.enum(BUILDING_TYPES) }),
+  z.object({
+    type: z.literal('chat.send'),
+    reqId,
+    channel: z.enum(['world', 'alliance']),
+    text: z.string().min(1).max(MAX_CHAT_LENGTH),
+  }),
+]);
+export type ClientMessage = z.infer<typeof ClientMessageSchema>;
+
+export type ChatChannel = 'world' | 'alliance' | 'system';
+
+export interface ChatMessageDTO {
+  id: string;
+  channel: ChatChannel;
+  senderName: string;
+  senderKind: 'player' | 'npc' | 'system';
+  text: string;
+  at: number;
+}
+
+export interface PlayerDTO {
+  id: string;
+  name: string;
+  title: string;
+  level: number;
+  xp: number;
+  xpLevelStart: number;
+  xpNextLevel: number;
+  power: number;
+  vipLevel: number;
+  gems: number;
+  kingdom: { id: string; name: string; color: string } | null;
+  alliance: { id: string; name: string; tag: string } | null;
+}
+
+export interface CityDTO extends Omit<CityState, 'playerId'> {
+  /** Producción por hora ya multiplicada por la velocidad del mundo. */
+  ratesPerHour: Resources;
+  capacity: number;
+  queueSlots: number;
+}
+
+export type GameEventKind = 'invasion' | 'season' | 'pass' | 'tournament' | 'special';
+
+export interface GameEventDTO {
+  id: string;
+  kind: GameEventKind;
+  title: string;
+  subtitle: string;
+  startsAt: number;
+  endsAt: number;
+  /** Progreso del jugador (p. ej. nivel del pase) si aplica. */
+  progress?: { current: number; max: number };
+  /** `true` cuando el evento es informativo y aún no tiene mecánica implementada. */
+  preview: boolean;
+}
+
+export type KingdomKind = 'player' | 'neutral' | 'bandits' | 'feudal_lord' | 'merchants' | 'neutral_army';
+
+export interface KingdomDTO {
+  id: string;
+  name: string;
+  kind: KingdomKind;
+  color: string;
+  /** Centro de la región en coordenadas normalizadas del mapa (0..1). */
+  x: number;
+  y: number;
+  power: number;
+  isOwn: boolean;
+}
+
+export interface WorldDTO {
+  name: string;
+  gameSpeed: number;
+  kingdoms: KingdomDTO[];
+}
+
+export type ServerMessage =
+  | {
+      type: 'welcome';
+      serverTime: number;
+      player: PlayerDTO;
+      city: CityDTO;
+      world: WorldDTO;
+      events: GameEventDTO[];
+      chat: ChatMessageDTO[];
+    }
+  | { type: 'pong'; t: number; serverTime: number }
+  | { type: 'city'; serverTime: number; city: CityDTO }
+  | { type: 'player'; player: PlayerDTO }
+  | { type: 'chat'; message: ChatMessageDTO }
+  | {
+      type: 'construction.completed';
+      building: BuildingType;
+      level: number;
+    }
+  | { type: 'result'; reqId: string; ok: true }
+  | { type: 'result'; reqId: string; ok: false; code: string; message: string }
+  | { type: 'error'; code: string; message: string };
+
+// ════════════════════════════════════════════════════════════════════════
+// Contrato HTTP de la Supabase Edge Function `game` (host de producción).
+// ════════════════════════════════════════════════════════════════════════
+export const EdgeRequestSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('bootstrap') }),
+  z.object({ action: z.literal('sync') }),
+  z.object({ action: z.literal('upgrade'), reqId, building: z.enum(BUILDING_TYPES) }),
+  z.object({
+    action: z.literal('chat'),
+    reqId,
+    channel: z.enum(['world', 'alliance']),
+    text: z.string().min(1).max(MAX_CHAT_LENGTH),
+  }),
+]);
+export type EdgeRequest = z.infer<typeof EdgeRequestSchema>;
+
+export interface EdgeState {
+  serverTime: number;
+  player: PlayerDTO;
+  city: CityDTO;
+  /** Obras completadas durante esta petición (para notificar al jugador). */
+  completed: { building: BuildingType; level: number }[];
+}
+
+export type EdgeResponse =
+  | ({ ok: true; action: 'bootstrap'; world: WorldDTO; events: GameEventDTO[]; chat: ChatMessageDTO[] } & EdgeState)
+  | ({ ok: true; action: 'sync' | 'upgrade' } & EdgeState)
+  | { ok: true; action: 'chat'; message: ChatMessageDTO }
+  | ({ ok: false; code: string; message: string } & Partial<EdgeState>);
