@@ -7,6 +7,7 @@ import {
   type CityState,
   type EdgeResponse,
   type EdgeState,
+  type Resources,
 } from '@imperium/shared';
 import {
   DuplicateRequestError,
@@ -16,6 +17,8 @@ import {
 } from '../persistence/repository.js';
 import {
   GameError,
+  claimQuest,
+  collect,
   completeDue,
   createPlayer,
   sanitizeChat,
@@ -180,6 +183,8 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
     // ── Estado de la ciudad (con reintento ante conflicto de versión) ─
     const completed: EdgeState['completed'] = [];
     let xpGained = 0;
+    let gemsGained = 0;
+    let gained: Partial<Resources> | undefined;
     for (let attempt = 0; ; attempt++) {
       try {
         const t = now();
@@ -197,6 +202,28 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
           const v = await repo.commitCity({ city: up.city, expectedVersion: working.version, ledger: up.ledger, xpDelta: 0 });
           city = { ...up.city, version: v };
         }
+        if (body.action === 'collect' && !(await repo.hasRequest(player.id, body.reqId))) {
+          const r = collect(working, body.building, body.reqId, t, opts);
+          const v = await repo.commitCity({ city: r.city, expectedVersion: working.version, ledger: r.ledger, xpDelta: 0 });
+          city = { ...r.city, version: v };
+          gained = r.gained;
+        }
+        if (body.action === 'claimQuest' && !(await repo.hasRequest(player.id, body.reqId))) {
+          const r = claimQuest(working, player.questsClaimed, body.questId, body.reqId, t, opts);
+          const v = await repo.commitCity({
+            city: r.city,
+            expectedVersion: working.version,
+            ledger: r.ledger,
+            xpDelta: r.xp,
+            gemsDelta: r.gems,
+            questId: r.questId,
+          });
+          city = { ...r.city, version: v };
+          gained = r.gained;
+          xpGained += r.xp;
+          gemsGained += r.gems;
+          player = { ...player, questsClaimed: [...player.questsClaimed, r.questId] };
+        }
         break;
       } catch (e) {
         if (e instanceof VersionConflictError && attempt < 2) {
@@ -207,12 +234,13 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
         if (e instanceof DuplicateRequestError) {
           // La misma petición ya se aplicó: se devuelve el estado actual (idempotencia).
           city = (await repo.getCityByPlayer(player.id)) ?? city;
+          player = (await repo.getPlayer(player.id)) ?? player;
           break;
         }
         throw e;
       }
     }
-    if (xpGained) player = { ...player, xp: player.xp + xpGained };
+    if (xpGained || gemsGained) player = { ...player, xp: player.xp + xpGained, gems: player.gems + gemsGained };
 
     const kingdoms = await repo.listKingdoms();
     const own = kingdoms.find((k) => k.id === player!.kingdomId);
@@ -239,7 +267,7 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
         chat: [...world, ...ally].sort((a, b) => a.at - b.at).map(toChatDTO),
       });
     }
-    return json(200, { ok: true, action: body.action, ...state });
+    return json(200, { ok: true, action: body.action, ...state, ...(gained ? { gained } : {}) });
   } catch (e) {
     if (e instanceof GameError) {
       // Se adjunta el estado actual para que el cliente se resincronice.

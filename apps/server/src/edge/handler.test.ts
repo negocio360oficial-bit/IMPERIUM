@@ -112,3 +112,45 @@ test('registro con usuario: sin sesión, valida datos y rechaza duplicados', asy
   const noAuth = await call('', { action: 'sync' });
   assert.equal(noAuth.status, 401);
 });
+
+test('recolección: acumula con el tiempo, con tope, e idempotente', async () => {
+  const { call, advance } = await setup();
+  const u = `user:${randomUUID()}`;
+  const boot = await call(u, { action: 'bootstrap' });
+  const food0 = boot.body.city.resources.food;
+  // Recién creada no hay nada que recoger
+  const empty = await call(u, { action: 'collect', reqId: randomUUID() });
+  assert.equal(empty.status, 422);
+  assert.equal(empty.body.code, 'NOTHING_TO_COLLECT');
+  // 10 horas: la granja (nivel 17 en demo) solo acumula 4 h
+  advance(10 * 3_600_000);
+  const reqId = randomUUID();
+  const r = await call(u, { action: 'collect', reqId, building: 'farm' });
+  assert.equal(r.status, 200);
+  const perHour = r.body.city.harvestPerHour.food;
+  assert.ok(r.body.gained.food > 0);
+  assert.ok(r.body.gained.food <= perHour * 4 + 1, 'respeta el tope de 4 h');
+  // Repetir la misma petición no vuelve a sumar
+  const again = await call(u, { action: 'collect', reqId, building: 'farm' });
+  assert.equal(again.status, 200);
+  assert.equal(again.body.city.resources.food, r.body.city.resources.food - 0);
+  assert.ok(r.body.city.resources.food > food0);
+  // Ya recogida: nada pendiente en la granja
+  const none = await call(u, { action: 'collect', reqId: randomUUID(), building: 'farm' });
+  assert.equal(none.body.code, 'NOTHING_TO_COLLECT');
+});
+
+test('misiones: en orden, solo cumplidas y una sola vez', async () => {
+  const { call } = await setup();
+  const u = `user:${randomUUID()}`;
+  await call(u, { action: 'bootstrap' });
+  // En el perfil demo la cantera ya está construida → q01 cumplida
+  const locked = await call(u, { action: 'claimQuest', reqId: randomUUID(), questId: 'q03_farm2' });
+  assert.equal(locked.body.code, 'QUEST_LOCKED');
+  const ok = await call(u, { action: 'claimQuest', reqId: randomUUID(), questId: 'q01_quarry' });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.body.player.questsClaimed, ['q01_quarry']);
+  assert.equal(ok.body.gained.wood, 300);
+  const twice = await call(u, { action: 'claimQuest', reqId: randomUUID(), questId: 'q01_quarry' });
+  assert.equal(twice.body.code, 'ALREADY_CLAIMED');
+});

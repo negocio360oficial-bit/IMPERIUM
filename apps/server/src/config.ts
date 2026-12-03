@@ -9,7 +9,7 @@ const EnvSchema = z
     AUTH_MODE: z.enum(['supabase', 'dev']).default('supabase'),
     SUPABASE_URL: z.string().url().optional(),
     SUPABASE_SECRET_KEY: z.string().optional(),
-    STARTER_PROFILE: z.enum(['demo', 'fresh']).default('demo'),
+    STARTER_PROFILE: z.enum(['demo', 'fresh']).default('fresh'),
     DEV_SESSION_SECRET: z.string().optional(),
     NODE_ENV: z.string().default('development'),
   })

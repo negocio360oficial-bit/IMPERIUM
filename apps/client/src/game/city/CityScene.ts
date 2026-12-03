@@ -23,6 +23,7 @@ import {
   type Polyline,
 } from './layout';
 import { VIEW, paintGround, toWorld } from './terrain';
+import { DayNight, HarvestBubbles } from './effects';
 
 /**
  * Escena principal de la ciudad.
@@ -65,6 +66,9 @@ interface Walker {
 const DRAG_THRESHOLD = 6;
 
 /** Posición del humo (fracción del sprite) por edificio. */
+/** Edificio que produce cada recurso recolectable. */
+const PRODUCER_OF = { food: 'farm', wood: 'sawmill', stone: 'quarry', iron: 'iron_mine', gold: 'town_hall' } as const;
+
 const SMOKE: Partial<Record<BuildingType, [number, number]>> = {
   smithy: [0.6, 0.06],
   town_hall: [0.54, 0.04],
@@ -83,6 +87,13 @@ export class CityScene extends Phaser.Scene {
   private built = false;
   private fan: Phaser.GameObjects.Image | null = null;
   private fanClock = 0;
+  private city: CityDTO | null = null;
+  private gameSpeed = 1;
+  private bubbles!: HarvestBubbles;
+  private dayNight: DayNight | null = null;
+  private dayNightOn = true;
+  private dustClock = 0;
+  private lightSpots: [number, number, number][] = [];
 
   constructor() {
     super('city');
@@ -90,18 +101,33 @@ export class CityScene extends Phaser.Scene {
 
   preload() {
     for (const name of Object.keys(SPRITES)) this.load.image(`s:${name}`, spriteUrl(name));
+    const icons = (this.registry.get('resourceIcons') ?? {}) as Record<string, string>;
+    for (const [k, url] of Object.entries(icons)) this.load.image(`ico:${k}`, url);
     this.load.on('progress', (v: number) => fromScene.emit('progress', Math.round(v * 8)));
   }
 
   create() {
     this.cameras.main.setBackgroundColor('#6a9a43');
     this.unsub.push(
-      toScene.on('city', ({ city, clockOffset }) => {
+      toScene.on('city', ({ city, clockOffset, gameSpeed }) => {
         this.clockOffset = clockOffset;
+        this.gameSpeed = gameSpeed;
+        this.city = city;
         if (this.built) this.applyCity(city);
         else this.pendingCity = city;
       }),
       toScene.on('focus', (t) => this.focusBuilding(t)),
+      toScene.on('collected', ({ gained }) => {
+        const now = Date.now() + this.clockOffset;
+        for (const [res, amount] of Object.entries(gained)) {
+          const type = PRODUCER_OF[res as keyof typeof PRODUCER_OF];
+          if (type && amount) this.bubbles.collected(type, amount, now);
+        }
+      }),
+      toScene.on('dayNight', (v) => {
+        this.dayNightOn = v;
+        this.dayNight?.setEnabled(v);
+      }),
       toScene.on('labels', (v) => {
         this.labelsVisible = v;
         this.entities.forEach((e) => e.label.setVisible(v));
@@ -109,6 +135,14 @@ export class CityScene extends Phaser.Scene {
       toScene.on('zoom', (dz) => this.zoomBy(dz, this.scale.width / 2, this.scale.height / 2)),
     );
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.unsub.forEach((u) => u()));
+    this.bubbles = new HarvestBubbles(
+      this,
+      () => this.clickAllowed(),
+      (t) => {
+        this.bubbles.hideFor(t, 4000, Date.now() + this.clockOffset);
+        fromScene.emit('collect', t);
+      },
+    );
 
     // La generación procedural se reparte en pasos para no bloquear el primer frame.
     const steps: [number, () => void][] = [
@@ -202,8 +236,11 @@ export class CityScene extends Phaser.Scene {
       parts.push(gap ? this.addSprite('gate_y', WALL_MAX, a, WALL_MAX + a + len + 0.7) : this.addSprite(ys, WALL_MAX, a, WALL_MAX + a + len + 0.6));
     }
     const corner = (t: number) => t === WALL_MIN || t === WALL_MAX;
-    const towerAt = (x: number, y: number) =>
+    const towerAt = (x: number, y: number) => {
       parts.push(this.addSprite(corner(x) && corner(y) ? 'wall_tower_flag' : 'wall_tower', x, y, x + y + 0.9));
+      const [lx, ly] = toWorld(x, y);
+      this.lightSpots.push([lx, ly - 120, 1.1]);
+    };
     // Torres solo en esquinas y flanqueando las puertas (y su simétrico trasero).
     for (const t of [WALL_MIN, 22.5, 25.5, WALL_MAX]) {
       towerAt(t, WALL_MIN);
@@ -322,13 +359,15 @@ export class CityScene extends Phaser.Scene {
     }
   }
 
-  private trySelect(type: BuildingType) {
-    if (this.dragged) return;
-    // Solo clics que empiezan y terminan sobre el lienzo: un clic en un panel
-    // HTML superpuesto no debe seleccionar el edificio que hay debajo.
+  /** Solo clics sin arrastre que empiezan y terminan sobre el lienzo (no sobre el HUD). */
+  private clickAllowed() {
+    if (this.dragged) return false;
     const ptr = this.input.activePointer;
-    if (ptr.downElement !== this.game.canvas || ptr.upElement !== this.game.canvas) return;
-    fromScene.emit('select', type);
+    return ptr.downElement === this.game.canvas && ptr.upElement === this.game.canvas;
+  }
+
+  private trySelect(type: BuildingType) {
+    if (this.clickAllowed()) fromScene.emit('select', type);
   }
 
   /** Regenera la textura de un edificio si cambia su nivel visual. */
@@ -351,6 +390,7 @@ export class CityScene extends Phaser.Scene {
       const top = img.y - info.ay;
       // Rótulo sobre el punto más alto del edificio
       ent.label.setPosition(left + info.tx, top + Math.max(info.ty, info.h * (ent.type === 'castle' ? 0.35 : 0.16)));
+      this.placeBubble(ent);
       // Humo de chimeneas/forja
       ent.extras.forEach((e) => e.destroy());
       ent.extras = [];
@@ -385,7 +425,13 @@ export class CityScene extends Phaser.Scene {
       if (!ent || !b) continue;
       const constructing = b.construction !== null;
       this.renderEntity(ent, b.level, constructing);
-      if (ent.level !== -1 && b.level > ent.level) this.celebrate(ent);
+      if (ent.level !== -1 && b.level > ent.level) {
+        this.celebrate(ent);
+        if (ent.sprite) {
+          ent.sprite.setScale(1.06, 0.88);
+          this.tweens.add({ targets: ent.sprite, scaleX: 1, scaleY: 1, duration: 650, ease: 'Back.out' });
+        }
+      }
       ent.level = b.level;
       ent.levelText.setText(b.level === 0 ? (constructing ? 'En construcción' : 'Sin construir') : `Nv. ${b.level}`);
       ent.levelText.setColor(b.level === 0 ? '#bfb39a' : '#e2c27a');
@@ -431,6 +477,8 @@ export class CityScene extends Phaser.Scene {
         if (!free(x, y) || r() > 0.62 || taken.has(`${x},${y}`)) continue;
         const big = r() < 0.22 && free(x + 1, y) && !taken.has(`${x + 1},${y}`);
         this.addSprite(big ? pick(['house_big_0', 'house_big_1']) : pick(houses), x, y, x + (big ? 2 : 1) + y + 1);
+        const [hx, hy] = toWorld(x + (big ? 1 : 0.5), y + 0.5);
+        this.lightSpots.push([hx, hy - 30, 0.9]);
         taken.add(`${x},${y}`);
         if (big) taken.add(`${x + 1},${y}`);
       }
@@ -440,6 +488,8 @@ export class CityScene extends Phaser.Scene {
       for (let y = 33; y < 37; y++) {
         if (insideWalls(x, y, -1) || !free(x, y) || !onRoad(x + 0.5, y + 0.5, 1.4) || r() > 0.6) continue;
         this.addSprite(pick(houses), x, y, x + y + 2);
+        const [hx, hy] = toWorld(x + 0.5, y + 0.5);
+        this.lightSpots.push([hx, hy - 30, 0.8]);
         if (r() < 0.3) place(`prop_${Math.floor(r() * 6)}`, x + 1.1, y + 0.3);
       }
     }
@@ -537,6 +587,14 @@ export class CityScene extends Phaser.Scene {
 
   // ── Cámara e interacción ─────────────────────────────────────────────
   private setupCamera() {
+    // Luces nocturnas: edificios, torres y casas.
+    this.dayNight = new DayNight(this);
+    this.dayNight.setEnabled(this.dayNightOn);
+    for (const ent of this.entities.values()) {
+      const [lx, ly] = toWorld(ent.plot.x + ent.plot.w / 2, ent.plot.y + ent.plot.d / 2);
+      this.dayNight.addLight(lx, ly - 30, Math.min(2.6, 0.6 + ent.plot.w * 0.35));
+    }
+    for (const [x, y, s] of this.lightSpots) this.dayNight.addLight(x, y, s);
     const cam = this.cameras.main;
     cam.setBounds(VIEW.minX, VIEW.minY, VIEW.maxX - VIEW.minX, VIEW.maxY - VIEW.minY);
     const fit = Math.max(0.38, Math.min(0.75, this.scale.width / 3000));
@@ -608,7 +666,16 @@ export class CityScene extends Phaser.Scene {
   private onZoomChanged() {
     const z = this.cameras.main.zoom;
     const s = Phaser.Math.Clamp(0.82 / z, 0.9, 2.4);
-    this.entities.forEach((e) => e.label.setScale(s));
+    this.entities.forEach((e) => {
+      e.label.setScale(s);
+      this.placeBubble(e);
+    });
+  }
+
+  /** Burbuja de recolección justo encima del rótulo (sigue su escala). */
+  private placeBubble(ent: { type: BuildingType; label: Phaser.GameObjects.Container }) {
+    const s = ent.label.scaleX;
+    this.bubbles.place(ent.type, ent.label.x, ent.label.y - PLATE_H * 0.5 * s, s);
   }
 
   private emitView() {
@@ -627,6 +694,30 @@ export class CityScene extends Phaser.Scene {
 
   override update(_time: number, dt: number) {
     if (!this.built) return;
+    const serverNow = Date.now() + this.clockOffset;
+    this.bubbles.update(this.city, serverNow, this.gameSpeed, dt);
+    this.dayNight?.update(serverNow, dt);
+    // Polvo de obra en los edificios en construcción
+    this.dustClock += dt;
+    if (this.dustClock > 650) {
+      this.dustClock = 0;
+      this.entities.forEach((ent) => {
+        if (!ent.scaffold) return;
+        const [dx, dy] = toWorld(ent.plot.x + Math.random() * ent.plot.w, ent.plot.y + Math.random() * ent.plot.d);
+        const p = this.add.particles(dx, dy, 'puff', {
+          speedX: { min: -25, max: 25 },
+          speedY: { min: -30, max: -8 },
+          scale: { start: 0.35, end: 0.9 },
+          alpha: { start: 0.5, end: 0 },
+          tint: 0xc9a777,
+          lifespan: 900,
+          emitting: false,
+        });
+        p.setDepth(ent.scaffold.depth + 0.1);
+        p.explode(4);
+        this.time.delayedCall(1000, () => p.destroy());
+      });
+    }
     if (this.fan) {
       this.fanClock += dt;
       const f = Math.floor(this.fanClock / 110) % 6;

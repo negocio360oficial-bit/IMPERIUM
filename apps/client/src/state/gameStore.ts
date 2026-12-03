@@ -36,6 +36,8 @@ export type Panel =
   | { kind: 'settings' }
   | { kind: 'notifications' }
   | { kind: 'resource'; key: ResourceKey | 'gems' }
+  | { kind: 'profile' }
+  | { kind: 'quests' }
   | null;
 
 export interface Notice {
@@ -63,6 +65,8 @@ interface GameState {
   toasts: Notice[];
   pending: Partial<Record<BuildingType, boolean>>;
   showLabels: boolean;
+  /** Ciclo visual de día y noche (preferencia local). */
+  dayNight: boolean;
   sceneReady: boolean;
   sceneProgress: number;
 
@@ -78,11 +82,28 @@ interface GameState {
   markRead(): void;
   setPending(t: BuildingType, v: boolean): void;
   setShowLabels(v: boolean): void;
+  setDayNight(v: boolean): void;
   setSceneProgress(p: number, ready?: boolean): void;
   reset(): void;
 }
 
 let noticeSeq = 1;
+
+function readPref(key: string, fallback: boolean): boolean {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v === '1';
+  } catch {
+    return fallback;
+  }
+}
+function writePref(key: string, v: boolean) {
+  try {
+    localStorage.setItem(key, v ? '1' : '0');
+  } catch {
+    /* sin almacenamiento */
+  }
+}
 
 const initial = {
   status: 'idle' as ConnStatus,
@@ -101,6 +122,7 @@ const initial = {
   toasts: [],
   pending: {},
   showLabels: true,
+  dayNight: readPref('imperium.dayNight', true),
   sceneReady: false,
   sceneProgress: 0,
 };
@@ -138,6 +160,10 @@ export const useGame = create<GameState>((set) => ({
   markRead: () => set({ unread: 0 }),
   setPending: (t, v) => set((s) => ({ pending: { ...s.pending, [t]: v } })),
   setShowLabels: (showLabels) => set({ showLabels }),
+  setDayNight: (dayNight) => {
+    writePref('imperium.dayNight', dayNight);
+    set({ dayNight });
+  },
   setSceneProgress: (sceneProgress, ready) => set((s) => ({ sceneProgress, sceneReady: ready ?? s.sceneReady })),
   reset: () => set({ ...initial }),
 }));

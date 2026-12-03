@@ -1,4 +1,4 @@
-import { RESOURCE_LABELS, BUILDINGS, BUILDING_TYPES, type ResourceKey } from '@imperium/shared';
+import { RESOURCE_LABELS, BUILDINGS, BUILDING_TYPES, HARVEST_CAP_HOURS, type ResourceKey } from '@imperium/shared';
 import { useEffect } from 'react';
 import { signOut } from '../../auth/session';
 import { config } from '../../config';
@@ -8,6 +8,9 @@ import { fmt, fmtDuration } from '../format';
 import { useLiveResources, useServerNow } from '../hooks';
 import { RESOURCE_ICONS } from '../icons';
 import { Modal } from './Modal';
+import { audio } from '../../audio/audio';
+import { useAudioPrefs } from '../../audio/useAudioPrefs';
+import { resetTutorial } from '../hud/Tutorial';
 import p from './panels.module.css';
 
 const close = () => useGame.getState().openPanel(null);
@@ -61,6 +64,9 @@ export function NotificationsPanel() {
 export function SettingsPanel() {
   const showLabels = useGame((st) => st.showLabels);
   const setShowLabels = useGame((st) => st.setShowLabels);
+  const dayNight = useGame((st) => st.dayNight);
+  const setDayNight = useGame((st) => st.setDayNight);
+  const sound = useAudioPrefs();
   const player = useGame((st) => st.player);
   const world = useGame((st) => st.world);
   async function logout() {
@@ -75,6 +81,43 @@ export function SettingsPanel() {
         <label className={p.toggle}>
           <input type="checkbox" checked={showLabels} onChange={(e) => setShowLabels(e.target.checked)} /> Mostrar rótulos de edificios
         </label>
+      </div>
+      <div className={p.row}>
+        <label className={p.toggle}>
+          <input type="checkbox" checked={dayNight} onChange={(e) => setDayNight(e.target.checked)} /> Ciclo de día y noche (un día dura 12 minutos)
+        </label>
+      </div>
+      <div className={p.row}>
+        <label className={p.toggle}>
+          <input type="checkbox" checked={sound.music} onChange={(e) => audio.setPrefs({ music: e.target.checked })} /> Música
+        </label>
+        <label className={p.toggle}>
+          <input type="checkbox" checked={sound.sfx} onChange={(e) => audio.setPrefs({ sfx: e.target.checked })} /> Efectos de sonido
+        </label>
+      </div>
+      <div className={p.row}>
+        <label className={p.grow}>
+          Volumen
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={sound.volume}
+            onChange={(e) => audio.setPrefs({ volume: Number(e.target.value) })}
+            style={{ width: '100%' }}
+            aria-label="Volumen"
+          />
+        </label>
+      </div>
+      <div className={p.row}>
+        <div className={p.grow}>
+          <b>Tutorial</b>
+          <div className={p.desc}>Vuelve a ver la guía de inicio.</div>
+        </div>
+        <button className="btn btn-secondary" onClick={() => { resetTutorial(); close(); }}>
+          Ver de nuevo
+        </button>
       </div>
       <div className={p.row}>
         <div className={p.grow}>
@@ -107,19 +150,21 @@ export function ResourcePanel({ resKey }: { resKey: ResourceKey | 'gems' }) {
   }
   const producers = BUILDING_TYPES.filter((t) => BUILDINGS[t].production?.resource === resKey && city.buildings[t].level > 0);
   const rate = city.ratesPerHour[resKey];
+  const harvest = city.harvestPerHour[resKey];
   const full = res[resKey] >= city.capacity;
   const toFull = rate > 0 && !full ? ((city.capacity - res[resKey]) / rate) * 3_600_000 : 0;
   return (
     <Modal title={RESOURCE_LABELS[resKey]} onClose={close} icon={<Icon size={30} />}>
       <div className={p.stats}>
         <div className={p.stat}><small>Reservas</small><b>{fmt(res[resKey])}</b></div>
-        <div className={p.stat}><small>Producción</small><b>+{fmt(rate)}/h</b></div>
+        <div className={p.stat}><small>Automática</small><b>+{fmt(rate)}/h</b></div>
+        <div className={p.stat}><small>Al recolectar</small><b>+{fmt(harvest)}/h</b></div>
         <div className={p.stat}><small>Capacidad</small><b>{fmt(city.capacity)}</b></div>
         <div className={p.stat}><small>Lleno en</small><b>{full ? 'Almacén lleno' : rate > 0 ? fmtDuration(toFull) : '—'}</b></div>
       </div>
       <p className={p.desc}>
-        Producido por: {producers.length ? producers.map((t) => `${BUILDINGS[t].name} (Nv. ${city.buildings[t].level})`).join(', ') : 'el castillo'}.
-        Mejora el Almacén para aumentar la capacidad. El servidor calcula la producción real; aquí solo se interpola visualmente.
+        El castillo aporta una producción automática. {producers.length ? `${producers.map((t) => `${BUILDINGS[t].name} (Nv. ${city.buildings[t].level})`).join(', ')} acumula hasta ${HARVEST_CAP_HOURS} h de producción: toca la burbuja sobre el edificio para recolectarla.` : ''}{' '}
+        Mejora el Almacén para aumentar la capacidad. El servidor calcula la producción real.
       </p>
     </Modal>
   );

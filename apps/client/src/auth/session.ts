@@ -85,6 +85,19 @@ export async function signUp(username: string, password: string): Promise<void> 
   await signIn(username, password);
 }
 
+/** Cambia la contraseña verificando antes la actual. */
+export async function changePassword(current: string, next: string): Promise<void> {
+  if (config.authMode === 'dev') throw new Error('En modo desarrollo no hay contraseñas.');
+  const sb = supabase();
+  const { data } = await sb.auth.getUser();
+  const email = data.user?.email;
+  if (!email) throw new Error('Tu sesión ha caducado. Vuelve a entrar.');
+  const check = await sb.auth.signInWithPassword({ email, password: current });
+  if (check.error) throw new Error('La contraseña actual no es correcta.');
+  const { error } = await sb.auth.updateUser({ password: next });
+  if (error) throw new Error(translateAuthError(error.message));
+}
+
 export async function signOut() {
   if (config.authMode === 'dev') {
     devToken = null;

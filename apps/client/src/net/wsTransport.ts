@@ -5,6 +5,7 @@ import {
   type ClientMessage,
   type ServerMessage,
 } from '@imperium/shared';
+import { audio } from '../audio/audio';
 import { getAccessToken } from '../auth/session';
 import { config } from '../config';
 import { useGame } from '../state/gameStore';
@@ -118,13 +119,14 @@ export class WsTransport implements GameTransport {
         break;
       case 'construction.completed':
         store.notify(`${BUILDINGS[msg.building].name} ha alcanzado el nivel ${msg.level}.`, 'success');
+        audio.play('complete');
         break;
       case 'result': {
         const p = this.pending.get(msg.reqId);
         if (p) {
           window.clearTimeout(p.timer);
           this.pending.delete(msg.reqId);
-          p.resolve(msg.ok ? { ok: true } : { ok: false, code: msg.code, message: msg.message });
+          p.resolve(msg.ok ? { ok: true, gained: msg.gained } : { ok: false, code: msg.code, message: msg.message });
         }
         break;
       }
@@ -169,6 +171,14 @@ export class WsTransport implements GameTransport {
   // ── API pública ──────────────────────────────────────────────────────
   upgrade(building: BuildingType): Promise<Result> {
     return this.request((reqId) => ({ type: 'city.upgrade', reqId, building }));
+  }
+
+  collect(building?: BuildingType): Promise<Result> {
+    return this.request((reqId) => ({ type: 'city.collect', reqId, ...(building ? { building } : {}) }));
+  }
+
+  claimQuest(questId: string): Promise<Result> {
+    return this.request((reqId) => ({ type: 'quest.claim', reqId, questId }));
   }
 
   sendChat(channel: 'world' | 'alliance', text: string): Promise<Result> {

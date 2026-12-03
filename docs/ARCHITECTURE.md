@@ -32,6 +32,8 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 ## Modelo económico (sin ticks en base de datos)
 
 - Los recursos se guardan como valor + marca de tiempo (`resources_at`). En cada acción el servidor *liquida* la producción transcurrida (`settleResources`), con el tope de almacén.
+- Producción en dos partes: el castillo aporta una renta pequeña que entra sola (`passiveRates`); la granja, el aserradero, la cantera, la mina y el ayuntamiento acumulan en el propio edificio (`collected_at` + `banked` en `city_buildings`) hasta 4 horas de producción y hay que **recolectar** con un clic. El servidor calcula lo acumulado (`pendingHarvest`), lo limita por almacén (lo que no cabe se queda en el edificio) y lo registra en el ledger con motivo `collect`. Antes de subir de nivel se guarda lo acumulado al ritmo antiguo (`bankHarvest`), así no se puede cobrar retroactivamente al ritmo nuevo.
+- Misiones de inicio (`packages/shared/src/quests.ts`): 10 objetivos en orden. El servidor comprueba que el edificio tiene el nivel pedido y entrega la recompensa (recursos, XP y gemas). El id se añade a `players.quests_claimed` dentro de la misma transacción que la recompensa; si ya estaba, la función SQL aborta todo (sin recompensas duplicadas aunque lleguen dos peticiones a la vez).
 - Las obras guardan `started_at` y `ends_at`. `completeDue` las cierra cuando vencen, en cualquier petición, aunque el jugador estuviera desconectado.
 - El cliente interpola los números en pantalla solo como efecto visual. El valor real siempre lo da el servidor.
 
@@ -61,15 +63,18 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 - `game/art/props.ts`, `labels.ts`: habitantes, efectos y rótulos dibujados con Canvas 2D.
 - `ui/hud/*`: perfil, recursos, menú lateral, eventos, barra de acciones, chat y minimapa.
 - `ui/panels/*`: ficha del edificio con mejora real, listas Construir y Mejorar, eventos, ajustes, notificaciones y detalle de recursos.
+- `game/city/effects.ts`: burbujas de recolección (aparecen al 5 % de la capacidad, doradas cuando están llenas), texto flotante y partículas al recolectar, ciclo de día y noche (12 minutos, solo visual, desactivable en Ajustes) con luces en torres y casas.
+- `audio/audio.ts`: efectos y música ambiental generados con Web Audio (sin archivos de terceros). Se activan tras el primer clic y se configuran en Ajustes.
+- `ui/hud/QuestTracker.tsx`, `ui/hud/Tutorial.tsx`, `ui/panels/ProgressPanels.tsx`: misión actual, botón «Recolectar todo», guía de bienvenida, lista de misiones y perfil (con cambio de contraseña: se verifica la actual con Supabase Auth antes de cambiarla).
 - `game/bridge.ts`: canal tipado entre React y Phaser.
 
 ## Qué funciona y qué es demostración
 
-**Real (validado en el servidor y persistido):** registro e inicio de sesión con usuario y contraseña, creación del reino, producción y almacén, construcción y mejora de los 13 edificios con requisitos, costes, tiempos y cola de obra (2 cuadrillas con VIP 3 o más), XP y nivel del señor, poder, chat de mundo en tiempo real, mapa político con los reinos reales.
+**Real (validado en el servidor y persistido):** registro e inicio de sesión con usuario y contraseña, creación del reino, producción y almacén, recolección de producción, misiones de inicio con recompensa única, cambio de contraseña, construcción y mejora de los 13 edificios con requisitos, costes, tiempos y cola de obra (2 cuadrillas con VIP 3 o más), XP y nivel del señor, poder, chat de mundo en tiempo real, mapa político con los reinos reales.
 
 **Demostración o informativo:**
-- Perfil inicial `STARTER_PROFILE=demo`: castillo nivel 22 y millones de recursos, para enseñar la ciudad desarrollada. Con `fresh` se empieza desde cero.
-- VIP 5 y 7.500 gemas iniciales: las gemas aún no tienen uso.
+- Perfil inicial: por defecto `fresh` (castillo nivel 1, 2.500 de cada recurso y 200 gemas). Con `STARTER_PROFILE=demo` se crea una ciudad desarrollada para enseñarla.
+- Gemas: se ganan con misiones, pero aún no tienen uso.
 - Eventos: los publica el servidor y se marcan como vista previa, sin recompensas.
 - Chat de alianza: funciona si el jugador pertenece a una alianza, pero todavía no se pueden crear alianzas.
 - Módulos Alianza, Comercio, Misiones, Investigación, Ejército, Inventario, Tienda y Mensajes: pantallas "en desarrollo" con la hoja de ruta. No muestran datos falsos.
@@ -80,5 +85,4 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 2. Ejército: entrenamiento en el Cuartel y Torre defensiva.
 3. Mapa del mundo por casillas, con marchas y combate resuelto en el servidor (Node con ticks o Edge Function con colas).
 4. Investigación en la Academia y comercio en el Mercado.
-5. Misiones con recompensas idempotentes registradas en el ledger.
 6. Mensajería privada e informes.

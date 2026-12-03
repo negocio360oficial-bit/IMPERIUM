@@ -126,6 +126,14 @@ export class Gateway {
         case 'city.upgrade':
           await this.game.upgrade(c.userId, msg.reqId, msg.building);
           return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true });
+        case 'city.collect': {
+          const gained = await this.game.collect(c.userId, msg.reqId, msg.building);
+          return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true, gained });
+        }
+        case 'quest.claim': {
+          const gained = await this.game.claimQuest(c.userId, msg.reqId, msg.questId);
+          return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true, gained });
+        }
         case 'chat.send': {
           const s = this.game.getSession(c.userId);
           if (!s) throw new GameError('NO_SESSION', 'Sesión no iniciada.');

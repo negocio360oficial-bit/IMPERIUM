@@ -1,5 +1,7 @@
-import type { BuildingType } from '@imperium/shared';
+import { questById, type BuildingType } from '@imperium/shared';
+import { audio } from '../audio/audio';
 import { config } from '../config';
+import { toScene } from '../game/bridge';
 import { useGame } from '../state/gameStore';
 import { SupabaseTransport } from './supabaseTransport';
 import type { GameTransport, Result } from './transport';
@@ -23,10 +25,46 @@ class GameClient {
     const store = useGame.getState();
     store.setPending(building, true);
     try {
-      return await this.transport.upgrade(building);
+      const r = await this.transport.upgrade(building);
+      audio.play(r.ok ? 'build' : 'error');
+      return r;
     } finally {
       useGame.getState().setPending(building, false);
     }
+  }
+
+  private collecting = false;
+
+  /** Recolecta un edificio (o todos) y muestra las cantidades en la ciudad. */
+  async collect(building?: BuildingType): Promise<Result> {
+    if (this.collecting) return { ok: false, code: 'BUSY', message: 'Recolectando…' };
+    this.collecting = true;
+    try {
+      const r = await this.transport.collect(building);
+      if (r.ok) {
+        audio.play('collect');
+        if (r.gained) toScene.emit('collected', { gained: r.gained });
+      } else {
+        audio.play('error');
+        useGame.getState().notify(r.message, 'error');
+      }
+      return r;
+    } finally {
+      this.collecting = false;
+    }
+  }
+
+  async claimQuest(questId: string): Promise<Result> {
+    const r = await this.transport.claimQuest(questId);
+    if (r.ok) {
+      audio.play('quest');
+      const q = questById(questId);
+      useGame.getState().notify(`Misión cumplida: ${q?.title ?? questId}. ¡Recompensa recibida!`, 'success');
+    } else {
+      audio.play('error');
+      useGame.getState().notify(r.message, 'error');
+    }
+    return r;
   }
 
   sendChat(channel: 'world' | 'alliance', text: string): Promise<Result> {

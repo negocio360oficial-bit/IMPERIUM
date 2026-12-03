@@ -1,11 +1,14 @@
-import type { BuildingType, CityDTO } from '@imperium/shared';
+import type { BuildingType, CityDTO, Resources } from '@imperium/shared';
 
 /**
  * Canal tipado de eventos entre React (HUD) y Phaser (escena de ciudad).
  * Evita que la escena dependa del store y que React dependa de Phaser.
  */
 export interface ToScene {
-  city: { city: CityDTO; clockOffset: number };
+  city: { city: CityDTO; clockOffset: number; gameSpeed: number };
+  /** Recolección confirmada: muestra las cantidades sobre los edificios. */
+  collected: { gained: Partial<Resources> };
+  dayNight: boolean;
   focus: BuildingType;
   labels: boolean;
   zoom: number;
@@ -13,6 +16,7 @@ export interface ToScene {
 export interface FromScene {
   ready: void;
   select: BuildingType;
+  collect: BuildingType;
   progress: number;
   view: { x: number; y: number; w: number; h: number };
 }

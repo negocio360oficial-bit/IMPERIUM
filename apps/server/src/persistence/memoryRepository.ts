@@ -31,7 +31,7 @@ export class MemoryRepository implements GameRepository {
 
   async getPlayer(id: string) {
     const p = this.players.get(id);
-    return p ? { ...p } : null;
+    return p ? { ...p, questsClaimed: [...p.questsClaimed] } : null;
   }
 
   async isNameTaken(name: string) {
@@ -42,7 +42,7 @@ export class MemoryRepository implements GameRepository {
   async createPlayer(input: NewPlayerInput) {
     if (await this.isNameTaken(input.player.name)) throw new NameTakenError();
     const kingdom: KingdomRecord = { ...input.kingdom, id: randomUUID(), ownerId: input.player.id };
-    const player: PlayerRecord = { ...input.player, kingdomId: kingdom.id, allianceId: null };
+    const player: PlayerRecord = { ...input.player, kingdomId: kingdom.id, allianceId: null, questsClaimed: [], createdAt: Date.now() };
     const city: CityState = structuredClone({ ...input.city, id: randomUUID(), playerId: player.id, version: 1 });
     this.kingdoms.set(kingdom.id, kingdom);
     this.players.set(player.id, player);
@@ -55,17 +55,22 @@ export class MemoryRepository implements GameRepository {
     return c ? structuredClone(c) : null;
   }
 
-  async commitCity({ city, expectedVersion, ledger, xpDelta }: CommitInput) {
+  async commitCity({ city, expectedVersion, ledger, xpDelta, gemsDelta, questId }: CommitInput) {
     const current = this.cities.get(city.playerId);
     if (!current || current.version !== expectedVersion) throw new VersionConflictError();
+    const owner = this.players.get(city.playerId);
+    if (questId && owner?.questsClaimed.includes(questId)) throw new DuplicateRequestError();
     for (const l of ledger) {
       if (l.requestId && this.requestIds.has(`${city.playerId}:${l.requestId}`)) throw new DuplicateRequestError();
     }
     for (const l of ledger) if (l.requestId) this.requestIds.add(`${city.playerId}:${l.requestId}`);
     const version = expectedVersion + 1;
     this.cities.set(city.playerId, structuredClone({ ...city, version }));
-    const p = this.players.get(city.playerId);
-    if (p && xpDelta) p.xp += xpDelta;
+    if (owner) {
+      owner.xp += xpDelta;
+      owner.gems += gemsDelta ?? 0;
+      if (questId) owner.questsClaimed.push(questId);
+    }
     return version;
   }
 

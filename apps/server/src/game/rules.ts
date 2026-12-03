@@ -2,10 +2,16 @@ import {
   BUILDING_TYPES,
   RESOURCE_KEYS,
   addResources,
+  bankHarvest,
   checkUpgrade,
   cityPower,
-  cityRates,
+  collectHarvest,
   constructionXp,
+  currentQuest,
+  harvestRates,
+  passiveRates,
+  questById,
+  questDone,
   levelFromXp,
   queueSlots,
   settleResources,
@@ -66,7 +72,9 @@ export function completeDue(city: CityState, now: number, opts: RuleOptions) {
   for (const b of due) {
     const c = b.construction!;
     next = settleResources(next, Math.max(c.endsAt, next.resourcesAt), opts.gameSpeed);
-    next.buildings[b.type] = { type: b.type, level: c.targetLevel, construction: null };
+    // Lo producido al nivel anterior se guarda antes de subir de nivel.
+    const banked = bankHarvest(next.buildings[b.type], c.endsAt, opts.gameSpeed);
+    next.buildings[b.type] = { ...banked, level: c.targetLevel, construction: null };
     xp += constructionXp(b.type, c.targetLevel);
     completed.push({ building: b.type, level: c.targetLevel });
     ledger.push({
@@ -102,15 +110,46 @@ export function startUpgrade(
   return { city: next, ledger, targetLevel: check.targetLevel, timeSec: check.timeSec };
 }
 
+/** Recolecta la producción acumulada (de un edificio o de todos). */
+export function collect(city: CityState, building: BuildingType | undefined, reqId: string, now: number, opts: RuleOptions) {
+  const r = collectHarvest(city, now, opts.gameSpeed, building);
+  if (r.from.length === 0) {
+    throw new GameError(
+      r.storageFull ? 'STORAGE_FULL' : 'NOTHING_TO_COLLECT',
+      r.storageFull ? 'El almacén está lleno: mejora el Almacén o gasta recursos.' : 'Todavía no hay nada que recolectar.',
+    );
+  }
+  const ledger: LedgerEntry[] = [{ requestId: reqId, reason: 'collect', delta: { ...r.gained }, balanceAfter: r.city.resources }];
+  return { city: r.city, ledger, gained: r.gained, storageFull: r.storageFull };
+}
+
+/** Reclama la recompensa de la misión actual si está cumplida. */
+export function claimQuest(city: CityState, claimed: readonly string[], questId: string, reqId: string, now: number, opts: RuleOptions) {
+  const quest = questById(questId);
+  if (!quest) throw new GameError('UNKNOWN_QUEST', 'Misión desconocida.');
+  if (claimed.includes(questId)) throw new GameError('ALREADY_CLAIMED', 'Ya reclamaste esta misión.');
+  if (currentQuest(claimed)?.id !== questId) throw new GameError('QUEST_LOCKED', 'Completa antes las misiones anteriores.');
+  const next = settleResources(structuredClone(city), now, opts.gameSpeed);
+  if (!questDone(quest, next)) throw new GameError('QUEST_NOT_DONE', 'Todavía no has cumplido el objetivo.');
+  const gained: Partial<Resources> = {};
+  for (const k of RESOURCE_KEYS) if (quest.reward[k]) gained[k] = quest.reward[k];
+  // Las recompensas pueden superar la capacidad del almacén (como un cofre).
+  next.resources = addResources(next.resources, gained);
+  const ledger: LedgerEntry[] = [
+    { requestId: reqId, reason: 'quest_reward', delta: { ...gained, building: quest.id }, balanceAfter: next.resources },
+  ];
+  return { city: next, ledger, gained, xp: quest.reward.xp ?? 0, gems: quest.reward.gems ?? 0, questId: quest.id };
+}
+
 export function toCityDTO(city: CityState, now: number, opts: RuleOptions & { vipLevel: number }): CityDTO {
   const view = settleResources(city, now, opts.gameSpeed);
-  const rates = cityRates(view);
-  const ratesPerHour = Object.fromEntries(RESOURCE_KEYS.map((k) => [k, Math.round(rates[k] * opts.gameSpeed)])) as Resources;
+  const perHour = (r: Resources) => Object.fromEntries(RESOURCE_KEYS.map((k) => [k, Math.round(r[k] * opts.gameSpeed)])) as Resources;
   const { playerId: _omit, ...rest } = view;
   return {
     ...rest,
     resources: Object.fromEntries(RESOURCE_KEYS.map((k) => [k, Math.floor(view.resources[k])])) as Resources,
-    ratesPerHour,
+    ratesPerHour: perHour(passiveRates()),
+    harvestPerHour: perHour(harvestRates(view)),
     capacity: storageCapacity(view),
     queueSlots: queueSlots(opts.vipLevel),
   };
@@ -136,6 +175,8 @@ export function toPlayerDTO(
     gems: player.gems,
     kingdom,
     alliance,
+    questsClaimed: [...player.questsClaimed],
+    createdAt: player.createdAt,
   };
 }
 

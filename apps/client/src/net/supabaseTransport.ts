@@ -8,6 +8,7 @@ import {
   type EdgeResponse,
   type EdgeState,
 } from '@imperium/shared';
+import { audio } from '../audio/audio';
 import { supabase } from '../auth/session';
 import { useGame } from '../state/gameStore';
 import type { GameTransport, Result } from './transport';
@@ -98,6 +99,7 @@ export class SupabaseTransport implements GameTransport {
 
   private notifyCompleted(list: EdgeState['completed']) {
     for (const c of list) useGame.getState().notify(`${BUILDINGS[c.building].name} ha alcanzado el nivel ${c.level}.`, 'success');
+    if (list.length) audio.play('complete');
   }
 
   /** Programa una sincronización justo cuando vence la próxima obra. */
@@ -114,7 +116,7 @@ export class SupabaseTransport implements GameTransport {
   private async sync() {
     if (this.stopped) return;
     const res = await this.call({ action: 'sync' });
-    if (res.ok && (res.action === 'sync' || res.action === 'upgrade')) {
+    if (res.ok && res.action !== 'bootstrap' && res.action !== 'chat') {
       useGame.getState().setStatus('online');
       this.applyState(res);
     } else if (!res.ok && res.code === 'AUTH') {
@@ -150,10 +152,26 @@ export class SupabaseTransport implements GameTransport {
     useGame.getState().addChat(m);
   }
 
-  async upgrade(building: BuildingType): Promise<Result> {
-    const res = await this.call({ action: 'upgrade', reqId: crypto.randomUUID(), building });
+  upgrade(building: BuildingType): Promise<Result> {
+    return this.act({ action: 'upgrade', reqId: crypto.randomUUID(), building });
+  }
+
+  collect(building?: BuildingType): Promise<Result> {
+    return this.act({ action: 'collect', reqId: crypto.randomUUID(), ...(building ? { building } : {}) });
+  }
+
+  claimQuest(questId: string): Promise<Result> {
+    return this.act({ action: 'claimQuest', reqId: crypto.randomUUID(), questId });
+  }
+
+  /** Acción que modifica la ciudad: aplica el estado devuelto (también en error). */
+  private async act(body: Extract<EdgeRequest, { reqId: string }>): Promise<Result> {
+    const res = await this.call(body);
     if (res.ok) {
-      if (res.action === 'upgrade') this.applyState(res);
+      if (res.action !== 'bootstrap' && res.action !== 'chat') {
+        this.applyState(res);
+        return { ok: true, gained: res.gained };
+      }
       return { ok: true };
     }
     this.applyState(res);

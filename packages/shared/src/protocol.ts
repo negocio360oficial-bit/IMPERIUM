@@ -18,6 +18,8 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ping'), t: z.number() }),
   z.object({ type: z.literal('sync'), reqId }),
   z.object({ type: z.literal('city.upgrade'), reqId, building: z.enum(BUILDING_TYPES) }),
+  z.object({ type: z.literal('city.collect'), reqId, building: z.enum(BUILDING_TYPES).optional() }),
+  z.object({ type: z.literal('quest.claim'), reqId, questId: z.string().min(1).max(40) }),
   z.object({
     type: z.literal('chat.send'),
     reqId,
@@ -51,11 +53,17 @@ export interface PlayerDTO {
   gems: number;
   kingdom: { id: string; name: string; color: string } | null;
   alliance: { id: string; name: string; tag: string } | null;
+  /** Misiones de inicio ya reclamadas. */
+  questsClaimed: string[];
+  /** Fecha de creación de la cuenta (epoch ms). */
+  createdAt: number;
 }
 
 export interface CityDTO extends Omit<CityState, 'playerId'> {
-  /** Producción por hora ya multiplicada por la velocidad del mundo. */
+  /** Producción automática por hora (castillo), ya con la velocidad del mundo. */
   ratesPerHour: Resources;
+  /** Producción por hora de los edificios, que hay que recolectar (con velocidad). */
+  harvestPerHour: Resources;
   capacity: number;
   queueSlots: number;
 }
@@ -114,7 +122,7 @@ export type ServerMessage =
       building: BuildingType;
       level: number;
     }
-  | { type: 'result'; reqId: string; ok: true }
+  | { type: 'result'; reqId: string; ok: true; gained?: Partial<Resources> }
   | { type: 'result'; reqId: string; ok: false; code: string; message: string }
   | { type: 'error'; code: string; message: string };
 
@@ -125,6 +133,8 @@ export const EdgeRequestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('bootstrap') }),
   z.object({ action: z.literal('sync') }),
   z.object({ action: z.literal('upgrade'), reqId, building: z.enum(BUILDING_TYPES) }),
+  z.object({ action: z.literal('collect'), reqId, building: z.enum(BUILDING_TYPES).optional() }),
+  z.object({ action: z.literal('claimQuest'), reqId, questId: z.string().min(1).max(40) }),
   z.object({
     action: z.literal('chat'),
     reqId,
@@ -144,7 +154,7 @@ export interface EdgeState {
 
 export type EdgeResponse =
   | ({ ok: true; action: 'bootstrap'; world: WorldDTO; events: GameEventDTO[]; chat: ChatMessageDTO[] } & EdgeState)
-  | ({ ok: true; action: 'sync' | 'upgrade' } & EdgeState)
+  | ({ ok: true; action: 'sync' | 'upgrade' | 'collect' | 'claimQuest'; gained?: Partial<Resources> } & EdgeState)
   | { ok: true; action: 'chat'; message: ChatMessageDTO }
   | ({ ok: false; code: string; message: string } & Partial<EdgeState>);
 

@@ -2,6 +2,8 @@ import Phaser from 'phaser';
 import { useEffect, useRef } from 'react';
 import { fromScene, toScene } from '../game/bridge';
 import { CityScene } from '../game/city/CityScene';
+import { resourceIconUrls } from '../game/art/resourceIcons';
+import { gameClient } from '../net/gameClient';
 import { useGame } from '../state/gameStore';
 import a from './app.module.css';
 
@@ -21,11 +23,12 @@ export function PhaserCity() {
       scene: [CityScene],
       banner: false,
     });
+    game.registry.set('resourceIcons', resourceIconUrls());
     if (import.meta.env.DEV) (window as unknown as { __game: Phaser.Game }).__game = game;
 
     const pushCity = () => {
-      const { city, clockOffset } = useGame.getState();
-      if (city) toScene.emit('city', { city, clockOffset });
+      const { city, clockOffset, world } = useGame.getState();
+      if (city) toScene.emit('city', { city, clockOffset, gameSpeed: world?.gameSpeed ?? 1 });
     };
     let first = true;
     const offs = [
@@ -34,6 +37,7 @@ export function PhaserCity() {
           first = false;
           pushCity();
           toScene.emit('labels', useGame.getState().showLabels);
+          toScene.emit('dayNight', useGame.getState().dayNight);
         }
         useGame.getState().setSceneProgress(p);
       }),
@@ -42,9 +46,11 @@ export function PhaserCity() {
         pushCity();
       }),
       fromScene.on('select', (type) => useGame.getState().openPanel({ kind: 'building', type })),
+      fromScene.on('collect', (type) => void gameClient.collect(type)),
       useGame.subscribe((s, prev) => {
         if (s.city !== prev.city || s.clockOffset !== prev.clockOffset) pushCity();
         if (s.showLabels !== prev.showLabels) toScene.emit('labels', s.showLabels);
+        if (s.dayNight !== prev.dayNight) toScene.emit('dayNight', s.dayNight);
       }),
     ];
     return () => {
