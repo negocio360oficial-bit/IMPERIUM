@@ -1,0 +1,54 @@
+# Publica el cliente en GitHub Pages en cada push a `main` (producción).
+# Requisito único: Settings → Pages → Build and deployment → Source = "GitHub Actions".
+name: Deploy cliente a GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Build cliente
+        env:
+          # Ruta del sitio: https://<usuario>.github.io/<repo>/
+          VITE_BASE: /${{ github.event.repository.name }}/
+          VITE_BACKEND: supabase
+          # Valores PÚBLICOS (clave publicable). Las claves secretas nunca van al cliente.
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: npm run build -w @imperium/client
+      - name: Fallback SPA
+        run: cp apps/client/dist/index.html apps/client/dist/404.html
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: apps/client/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

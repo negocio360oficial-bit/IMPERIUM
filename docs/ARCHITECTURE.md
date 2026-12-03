@@ -1,0 +1,80 @@
+# IMPERIUM · Arquitectura
+
+## Visión general
+
+```
+Navegador (GitHub Pages)                    Supabase
+┌────────────────────────────┐   HTTPS + JWT   ┌──────────────────────────────────────┐
+│ React (HUD, paneles)       │ ──────────────▶ │ Edge Function `game` (autoritativa)  │
+│ Phaser (ciudad isométrica) │                 │  · valida con Zod                    │
+│ zustand (estado espejo)    │ ◀────────────── │  · aplica reglas de @imperium/shared │
+│                            │   estado nuevo  │  · escribe con service_role (RPC SQL)│
+│                            │                 ├──────────────────────────────────────┤
+│                            │ ◀── Realtime ── │ PostgreSQL (RLS) · Auth · Realtime   │
+└────────────────────────────┘   (chat)        └──────────────────────────────────────┘
+```
+
+El cliente **nunca escribe** en la base de datos. Solo puede:
+1. Leer sus propios datos y el chat (políticas RLS de lectura).
+2. Pedir acciones a la Edge Function: `bootstrap`, `sync`, `upgrade`, `chat`.
+
+Supabase no es "el motor del juego": la simulación (producción, colas de obra, validaciones, XP) está en `apps/server/src/game/rules.ts` y `packages/shared`. Supabase aporta autenticación, persistencia transaccional y difusión del chat. Hay dos hosts de esas mismas reglas:
+
+| Host | Uso | Transporte |
+|---|---|---|
+| Edge Function `game` (Deno) | Producción | HTTP (`supabase.functions.invoke`) + Realtime |
+| Servidor Node (`apps/server`) | Desarrollo y futuros sistemas en tiempo real (marchas, combate) | WebSocket |
+
+El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
+
+## Modelo económico (sin ticks en base de datos)
+
+- Los recursos se guardan como valor + marca de tiempo (`resources_at`). En cada acción el servidor *liquida* la producción transcurrida (`settleResources`), con el tope de almacén.
+- Las obras guardan `started_at` y `ends_at`. `completeDue` las cierra cuando vencen, en cualquier petición, aunque el jugador estuviera desconectado.
+- El cliente interpola los números en pantalla solo como efecto visual. El valor real siempre lo da el servidor.
+
+## Seguridad
+
+| Amenaza | Defensa |
+|---|---|
+| Modificar recursos desde el navegador | Inserción y actualización revocadas a `anon` y `authenticated`. RLS en todas las tablas. Solo `service_role` (dentro de la Edge Function) ejecuta `imperium_commit_city`. |
+| Claves privadas expuestas | El cliente usa solo la clave **publicable**. La `service_role` vive en los secretos de la Edge Function. El workflow de Pages solo inyecta variables públicas. |
+| Duplicar recompensas o acciones (doble clic, reintentos) | Cada acción lleva un `reqId` (UUID). `resource_ledger` tiene `unique(player_id, request_id)` y el servidor comprueba `hasRequest` antes de aplicar. Un reintento devuelve el estado actual sin volver a cobrar. |
+| Carreras entre peticiones simultáneas | Concurrencia optimista: `cities.version`. Si cambió, se reintenta con el estado nuevo. |
+| Tiempos de obra manipulados | El tiempo se calcula en el servidor (`buildTimeSec`). El cliente no envía duraciones ni niveles. |
+| Requisitos o colas saltados | `checkUpgrade` se valida en el servidor: requisitos, nivel máximo, cuadrillas y recursos. |
+| Auditoría | `resource_ledger` registra cada cambio con su delta y el saldo resultante. |
+| Entradas maliciosas | Zod en cada petición, límite de 4 KB por cuerpo, nombres validados, chat sin caracteres de control ni bidi, límite de 5 mensajes cada 15 s, React escapa el HTML. |
+| Orígenes no autorizados | Lista de orígenes CORS permitidos en la Edge Function y en el servidor Node. JWT obligatorio (`verify_jwt`). |
+
+## Base de datos (`supabase/migrations`)
+
+`kingdoms`, `alliances`, `players` (enlazado con `auth.users`), `cities` (con `version`), `city_buildings`, `resource_ledger`, `game_events`, `chat_messages` (publicada en Realtime).
+
+## Cliente
+
+- `game/city/CityScene.ts`: ciudad generada por código (terreno, murallas, río, cascada, bosques, aldeanos, tropas). Cada edificio es una entidad independiente: se puede seleccionar con precisión de píxel, tiene rótulo con nivel, andamios durante la obra y su aspecto cambia por tramos de nivel.
+- `game/art/*`: arte isométrico propio dibujado con Canvas 2D. No hay recursos gráficos de terceros.
+- `ui/hud/*`: perfil, recursos, menú lateral, eventos, barra de acciones, chat y minimapa.
+- `ui/panels/*`: ficha del edificio con mejora real, listas Construir y Mejorar, eventos, ajustes, notificaciones y detalle de recursos.
+- `game/bridge.ts`: canal tipado entre React y Phaser.
+
+## Qué funciona y qué es demostración
+
+**Real (validado en el servidor y persistido):** registro e inicio de sesión, creación del reino, producción y almacén, construcción y mejora de los 13 edificios con requisitos, costes, tiempos y cola de obra (2 cuadrillas con VIP 3 o más), XP y nivel del señor, poder, chat de mundo en tiempo real, mapa político con los reinos reales.
+
+**Demostración o informativo:**
+- Perfil inicial `STARTER_PROFILE=demo`: castillo nivel 22 y millones de recursos, para enseñar la ciudad desarrollada. Con `fresh` se empieza desde cero.
+- VIP 5 y 7.500 gemas iniciales: las gemas aún no tienen uso.
+- Eventos: los publica el servidor y se marcan como vista previa, sin recompensas.
+- Chat de alianza: funciona si el jugador pertenece a una alianza, pero todavía no se pueden crear alianzas.
+- Módulos Alianza, Comercio, Misiones, Investigación, Ejército, Inventario, Tienda y Mensajes: pantallas "en desarrollo" con la hoja de ruta. No muestran datos falsos.
+
+## Próximas etapas
+
+1. Alianzas: crear, unirse, rangos y ayuda mutua.
+2. Ejército: entrenamiento en el Cuartel y Torre defensiva.
+3. Mapa del mundo por casillas, con marchas y combate resuelto en el servidor (Node con ticks o Edge Function con colas).
+4. Investigación en la Academia y comercio en el Mercado.
+5. Misiones con recompensas idempotentes registradas en el ledger.
+6. Mensajería privada e informes.
