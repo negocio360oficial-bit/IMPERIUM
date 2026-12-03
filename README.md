@@ -28,7 +28,7 @@ npm install
 npm run dev:client
 ```
 
-Abre http://localhost:5173, crea una cuenta y confirma el correo.
+Abre http://localhost:5173 y crea una cuenta con usuario y contraseña (sin correo).
 
 **B. Todo en local, sin Supabase.** Usa el servidor Node con sesiones de desarrollo y datos en memoria:
 

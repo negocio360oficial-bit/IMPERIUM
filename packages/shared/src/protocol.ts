@@ -147,3 +147,22 @@ export type EdgeResponse =
   | ({ ok: true; action: 'sync' | 'upgrade' } & EdgeState)
   | { ok: true; action: 'chat'; message: ChatMessageDTO }
   | ({ ok: false; code: string; message: string } & Partial<EdgeState>);
+
+// ── Registro con usuario + contraseña (sin correo) ──────────────────────
+/** 3–16 caracteres: letras sin acentos, números y guion bajo. */
+export const USERNAME_RE = /^[A-Za-z0-9_]{3,16}$/;
+/**
+ * Supabase Auth necesita un correo: se deriva uno interno del usuario.
+ * Nunca se envía correo a esta dirección (la cuenta se crea ya confirmada).
+ */
+export const USERNAME_EMAIL_DOMAIN = 'jugadores.imperium.game';
+export function usernameToEmail(username: string): string {
+  return `${username.toLowerCase()}@${USERNAME_EMAIL_DOMAIN}`;
+}
+export const RegisterRequestSchema = z.object({
+  action: z.literal('register'),
+  username: z.string().regex(USERNAME_RE),
+  password: z.string().min(8).max(72),
+});
+export type RegisterRequest = z.infer<typeof RegisterRequestSchema>;
+export type RegisterResponse = { ok: true; action: 'register' } | { ok: false; code: string; message: string };

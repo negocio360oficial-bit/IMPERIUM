@@ -1,6 +1,9 @@
 import {
   EdgeRequestSchema,
   MAX_CHAT_LENGTH,
+  RegisterRequestSchema,
+  usernameToEmail,
+  type RegisterResponse,
   type CityState,
   type EdgeResponse,
   type EdgeState,
@@ -38,6 +41,11 @@ export interface EdgeDeps {
   repo: GameRepository;
   /** Verifica el JWT de Supabase Auth y devuelve el usuario. */
   verify(token: string): Promise<{ userId: string; suggestedName: string | null }>;
+  /**
+   * Crea una cuenta de Supabase Auth ya confirmada (registro con usuario y
+   * contraseña). Lanza AccountExistsError si el correo interno ya existe.
+   */
+  createAccount(email: string, password: string, username: string): Promise<void>;
   gameSpeed: number;
   starter: 'demo' | 'fresh';
   allowedOrigins: string[];
@@ -47,6 +55,25 @@ export interface EdgeDeps {
 const CHAT_WINDOW_MS = 15_000;
 const CHAT_MAX_IN_WINDOW = 5;
 const MAX_BODY = 4096;
+const REGISTER_WINDOW_MS = 10 * 60_000;
+const REGISTER_MAX_PER_IP = 5;
+
+export class AccountExistsError extends Error {
+  constructor() {
+    super('account_exists');
+  }
+}
+
+/** Límite de registros por IP (por instancia de la función; freno básico anti-spam). */
+const registerHits = new Map<string, number[]>();
+function registerAllowed(ip: string, t: number): boolean {
+  const list = (registerHits.get(ip) ?? []).filter((x) => t - x < REGISTER_WINDOW_MS);
+  if (list.length >= REGISTER_MAX_PER_IP) return false;
+  list.push(t);
+  registerHits.set(ip, list);
+  if (registerHits.size > 5000) registerHits.clear();
+  return true;
+}
 
 export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<Response> {
   const origin = req.headers.get('origin');
@@ -68,6 +95,40 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
   if (req.method !== 'POST') return fail(405, 'METHOD', 'Método no permitido.');
   if (origin && !cors['Access-Control-Allow-Origin']) return fail(403, 'ORIGIN', 'Origen no permitido.');
 
+  const raw = await req.text();
+  if (raw.length > MAX_BODY) return fail(413, 'TOO_LARGE', 'Petición demasiado grande.');
+  let input: unknown;
+  try {
+    input = JSON.parse(raw);
+  } catch {
+    return fail(400, 'BAD_REQUEST', 'JSON inválido.');
+  }
+  const now = deps.now ?? Date.now;
+
+  // ── Registro (única acción sin sesión) ─────────────────────────────
+  if ((input as { action?: unknown } | null)?.action === 'register') {
+    const reg = RegisterRequestSchema.safeParse(input);
+    if (!reg.success) {
+      return fail(400, 'BAD_REQUEST', 'Usuario: 3–16 letras, números o _. Contraseña: 8 caracteres o más.');
+    }
+    const ip = (req.headers.get('x-forwarded-for') ?? '').split(',')[0]!.trim() || 'unknown';
+    if (!registerAllowed(ip, now())) return fail(429, 'RATE_LIMITED', 'Demasiados registros seguidos. Espera unos minutos.');
+    const { username, password } = reg.data;
+    try {
+      if (await deps.repo.isNameTaken(username)) return fail(409, 'NAME_TAKEN', 'Ese nombre de usuario ya está en uso.');
+      await deps.createAccount(usernameToEmail(username), password, username);
+    } catch (e) {
+      if (e instanceof AccountExistsError) return fail(409, 'NAME_TAKEN', 'Ese nombre de usuario ya está en uso.');
+      console.error('[game] registro', e instanceof Error ? e.message : String(e));
+      return fail(500, 'INTERNAL', 'No se pudo crear la cuenta.');
+    }
+    const ok: RegisterResponse = { ok: true, action: 'register' };
+    return new Response(JSON.stringify(ok), {
+      status: 200,
+      headers: { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+    });
+  }
+
   const auth = req.headers.get('authorization') ?? '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
   let identity: { userId: string; suggestedName: string | null };
@@ -77,17 +138,9 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
     return fail(401, 'AUTH', 'Sesión no válida. Vuelve a entrar.');
   }
 
-  const raw = await req.text();
-  if (raw.length > MAX_BODY) return fail(413, 'TOO_LARGE', 'Petición demasiado grande.');
-  let parsed;
-  try {
-    parsed = EdgeRequestSchema.safeParse(JSON.parse(raw));
-  } catch {
-    return fail(400, 'BAD_REQUEST', 'JSON inválido.');
-  }
+  const parsed = EdgeRequestSchema.safeParse(input);
   if (!parsed.success) return fail(400, 'BAD_REQUEST', 'Petición no válida.');
   const body = parsed.data;
-  const now = deps.now ?? Date.now;
   const { repo } = deps;
   const opts = { gameSpeed: deps.gameSpeed };
 

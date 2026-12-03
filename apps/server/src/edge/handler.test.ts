@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { MemoryRepository } from '../persistence/memoryRepository.js';
 import { BOT_KINGDOMS, seasonEvents } from '../world/worldData.js';
-import { handleGameRequest, type EdgeDeps } from './handler.js';
+import { AccountExistsError, handleGameRequest, type EdgeDeps } from './handler.js';
 
 async function setup() {
+  const accounts = new Set<string>();
   const repo = new MemoryRepository();
   await repo.upsertBotKingdoms(BOT_KINGDOMS);
   await repo.insertEvents(seasonEvents(Date.now()));
@@ -16,6 +17,10 @@ async function setup() {
     starter: 'demo',
     allowedOrigins: ['http://localhost:5173'],
     now: () => clock,
+    createAccount: async (email) => {
+      if (accounts.has(email)) throw new AccountExistsError();
+      accounts.add(email);
+    },
     verify: async (t) => {
       if (!t.startsWith('user:')) throw new Error('bad');
       return { userId: t.slice(5), suggestedName: 'Lord Prueba' };
@@ -32,7 +37,7 @@ async function setup() {
     );
     return { status: res.status, body: (await res.json()) as any, headers: res.headers };
   };
-  return { repo, call, advance: (ms: number) => (clock += ms) };
+  return { repo, call, accounts, advance: (ms: number) => (clock += ms) };
 }
 
 test('bootstrap crea jugador y ciudad', async () => {
@@ -92,4 +97,18 @@ test('chat con limpieza y límite de frecuencia', async () => {
   assert.equal(lim.status, 429);
   const ally = await call(t, { action: 'chat', reqId: randomUUID(), channel: 'alliance', text: 'x' });
   assert.equal(ally.body.code, 'NO_ALLIANCE');
+});
+
+test('registro con usuario: sin sesión, valida datos y rechaza duplicados', async () => {
+  const { call, accounts } = await setup();
+  const ok = await call('', { action: 'register', username: 'Aldric_7', password: 'segura1234' });
+  assert.equal(ok.status, 200);
+  assert.ok(accounts.has('aldric_7@jugadores.imperium.game'));
+  const dup = await call('', { action: 'register', username: 'ALDRIC_7', password: 'otraclave99' });
+  assert.equal(dup.status, 409);
+  const bad = await call('', { action: 'register', username: 'a b', password: '123' });
+  assert.equal(bad.status, 400);
+  // El resto de acciones sigue exigiendo sesión.
+  const noAuth = await call('', { action: 'sync' });
+  assert.equal(noAuth.status, 401);
 });

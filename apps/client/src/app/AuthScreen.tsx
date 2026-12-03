@@ -6,33 +6,27 @@ import a from './app.module.css';
 /** Acceso: Supabase Auth (correo + contraseña) o sesión local de desarrollo. */
 export function AuthScreen({ onReady }: { onReady: () => void }) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [info, setInfo] = useState<string | null>(null);
   const dev = config.authMode === 'dev';
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    setInfo(null);
     setBusy(true);
     try {
       if (dev) {
         await devLogin(name.trim());
         onReady();
       } else if (mode === 'login') {
-        await signIn(email.trim(), password);
+        await signIn(username.trim(), password);
         onReady();
       } else {
-        const r = await signUp(email.trim(), password, name.trim());
-        if (r === 'signed_in') onReady();
-        else {
-          setInfo('Cuenta creada. Revisa tu correo y confirma la dirección; después inicia sesión aquí.');
-          setMode('login');
-        }
+        await signUp(username.trim(), password);
+        onReady();
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error inesperado.');
@@ -69,19 +63,17 @@ export function AuthScreen({ onReady }: { onReady: () => void }) {
                   Crear cuenta
                 </button>
               </div>
-              {mode === 'register' && nameField}
               <label className={a.field}>
-                <span>Correo</span>
-                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
+                <span>Usuario{mode === 'register' ? ' (3–16: letras, números o _ · será el nombre de tu señor)' : ''}</span>
+                <input name="username" value={username} onChange={(e) => setUsername(e.target.value)} required minLength={3} maxLength={16} pattern="[A-Za-z0-9_]{3,16}" autoComplete="username" autoCapitalize="none" spellCheck={false} />
               </label>
               <label className={a.field}>
-                <span>Contraseña</span>
-                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={6} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} />
+                <span>Contraseña{mode === 'register' ? ' (mínimo 8 caracteres)' : ''}</span>
+                <input type="password" name="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={mode === 'register' ? 8 : 1} maxLength={72} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} />
               </label>
             </>
           )}
           {error && <div className={a.error} role="alert">{error}</div>}
-          {info && <div className={a.ok}>{info}</div>}
           <button className={`btn ${a.submit}`} disabled={busy}>
             {busy ? 'Un momento…' : dev ? 'Entrar (dev)' : mode === 'login' ? 'Entrar' : 'Fundar mi reino'}
           </button>

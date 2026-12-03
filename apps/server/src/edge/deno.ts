@@ -7,7 +7,7 @@
  */
 import { createClient } from '@supabase/supabase-js';
 import { SupabaseRepository } from '../persistence/supabaseRepository.js';
-import { handleGameRequest } from './handler.js';
+import { AccountExistsError, handleGameRequest } from './handler.js';
 
 declare const Deno: {
   env: { get(name: string): string | undefined };
@@ -34,6 +34,18 @@ Deno.serve((req) =>
     gameSpeed: Number.isFinite(speed) && speed > 0 ? speed : 1,
     starter: Deno.env.get('STARTER_PROFILE') === 'fresh' ? 'fresh' : 'demo',
     allowedOrigins,
+    async createAccount(email, password, username) {
+      const { error } = await admin.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+        user_metadata: { display_name: username, username },
+      });
+      if (error) {
+        if (error.status === 422 || /already|exists|registered/i.test(error.message)) throw new AccountExistsError();
+        throw new Error(error.message);
+      }
+    },
     async verify(token) {
       if (!token) throw new Error('no token');
       const { data, error } = await admin.auth.getUser(token);

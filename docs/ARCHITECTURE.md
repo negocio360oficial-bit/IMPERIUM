@@ -16,7 +16,9 @@ Navegador (GitHub Pages)                    Supabase
 
 El cliente **nunca escribe** en la base de datos. Solo puede:
 1. Leer sus propios datos y el chat (políticas RLS de lectura).
-2. Pedir acciones a la Edge Function: `bootstrap`, `sync`, `upgrade`, `chat`.
+2. Pedir acciones a la Edge Function: `bootstrap`, `sync`, `upgrade`, `chat` y `register` (la única sin sesión).
+
+**Cuentas:** usuario + contraseña, sin correo. La Edge Function crea la cuenta de Supabase Auth ya confirmada con un correo interno (`<usuario>@jugadores.imperium.game`, nunca recibe correos) y el cliente inicia sesión con él. Límite: 5 registros por IP cada 10 minutos. Sin correo no hay recuperación de contraseña.
 
 Supabase no es "el motor del juego": la simulación (producción, colas de obra, validaciones, XP) está en `apps/server/src/game/rules.ts` y `packages/shared`. Supabase aporta autenticación, persistencia transaccional y difusión del chat. Hay dos hosts de esas mismas reglas:
 
@@ -61,7 +63,7 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 
 ## Qué funciona y qué es demostración
 
-**Real (validado en el servidor y persistido):** registro e inicio de sesión, creación del reino, producción y almacén, construcción y mejora de los 13 edificios con requisitos, costes, tiempos y cola de obra (2 cuadrillas con VIP 3 o más), XP y nivel del señor, poder, chat de mundo en tiempo real, mapa político con los reinos reales.
+**Real (validado en el servidor y persistido):** registro e inicio de sesión con usuario y contraseña, creación del reino, producción y almacén, construcción y mejora de los 13 edificios con requisitos, costes, tiempos y cola de obra (2 cuadrillas con VIP 3 o más), XP y nivel del señor, poder, chat de mundo en tiempo real, mapa político con los reinos reales.
 
 **Demostración o informativo:**
 - Perfil inicial `STARTER_PROFILE=demo`: castillo nivel 22 y millones de recursos, para enseñar la ciudad desarrollada. Con `fresh` se empieza desde cero.
