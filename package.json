@@ -1,0 +1,16 @@
+{
+  "name": "imperium",
+  "private": true,
+  "version": "0.1.0",
+  "description": "IMPERIUM — juego de estrategia medieval multijugador para navegador",
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "dev": "npm run dev -w @imperium/server & npm run dev -w @imperium/client",
+    "dev:server": "npm run dev -w @imperium/server",
+    "dev:client": "npm run dev -w @imperium/client",
+    "build": "npm run build -w @imperium/server && npm run build -w @imperium/client",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "engines": { "node": ">=20" }
+}
