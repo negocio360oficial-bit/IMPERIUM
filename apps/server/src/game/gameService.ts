@@ -1,4 +1,4 @@
-import { BUILDING_TYPES, type BuildingType, type CityState, type ServerMessage } from '@imperium/shared';
+import { BUILDING_TYPES, type BuildingType, type CityState, type Resources, type ServerMessage } from '@imperium/shared';
 import type { Config } from '../config.js';
 import { logger } from '../logger.js';
 import {
@@ -9,7 +9,7 @@ import {
   type LedgerEntry,
   type PlayerRecord,
 } from '../persistence/repository.js';
-import { GameError, completeDue, createPlayer, startUpgrade, toCityDTO, toPlayerDTO } from './rules.js';
+import { GameError, claimQuest, collect, completeDue, createPlayer, startUpgrade, toCityDTO, toPlayerDTO } from './rules.js';
 
 export { GameError };
 
@@ -26,7 +26,7 @@ interface PlayerSession {
   alliance: AllianceRecord | null;
   kingdom: { id: string; name: string; color: string } | null;
   queue: Promise<unknown>;
-  recent: Map<string, { ok: true } | { ok: false; code: string; message: string }>;
+  recent: Map<string, { ok: true; gained?: Partial<Resources> } | { ok: false; code: string; message: string }>;
   connections: number;
 }
 
@@ -132,13 +132,55 @@ export class GameService {
     });
   }
 
+  /** Ejecuta una operación idempotente por reqId y devuelve los recursos ganados. */
+  private async run(
+    userId: string,
+    reqId: string,
+    op: (s: PlayerSession, now: number) => Promise<Partial<Resources> | undefined>,
+  ): Promise<Partial<Resources> | undefined> {
+    const s = this.requireSession(userId);
+    const cached = s.recent.get(reqId);
+    if (cached) {
+      if (!cached.ok) throw new GameError(cached.code, cached.message);
+      return cached.gained;
+    }
+    return this.enqueue(s, async () => {
+      try {
+        const now = Date.now();
+        await this.completeDue(s, now);
+        const gained = await op(s, now);
+        this.remember(s, reqId, { ok: true, gained });
+        return gained;
+      } catch (e) {
+        if (e instanceof GameError) this.remember(s, reqId, { ok: false, code: e.code, message: e.message });
+        throw e;
+      }
+    });
+  }
+
+  collect(userId: string, reqId: string, building?: BuildingType) {
+    return this.run(userId, reqId, async (s, now) => {
+      const r = collect(s.city, building, reqId, now, { gameSpeed: this.config.gameSpeed });
+      await this.commit(s, r.city, r.ledger);
+      return r.gained;
+    });
+  }
+
+  claimQuest(userId: string, reqId: string, questId: string) {
+    return this.run(userId, reqId, async (s, now) => {
+      const r = claimQuest(s.city, s.player.questsClaimed, questId, reqId, now, { gameSpeed: this.config.gameSpeed });
+      await this.commit(s, r.city, r.ledger, r.xp, { gems: r.gems, questId: r.questId });
+      return r.gained;
+    });
+  }
+
   async sync(userId: string) {
     const s = this.requireSession(userId);
     await this.enqueue(s, () => this.completeDue(s, Date.now()));
     this.emit(userId, { type: 'city', serverTime: Date.now(), city: this.cityDTO(s) });
   }
 
-  private remember(s: PlayerSession, reqId: string, r: { ok: true } | { ok: false; code: string; message: string }) {
+  private remember(s: PlayerSession, reqId: string, r: { ok: true; gained?: Partial<Resources> } | { ok: false; code: string; message: string }) {
     s.recent.set(reqId, r);
     if (s.recent.size > RECENT_LIMIT) s.recent.delete(s.recent.keys().next().value!);
   }
@@ -149,13 +191,34 @@ export class GameService {
     return s;
   }
 
-  private async commit(s: PlayerSession, next: CityState, ledger: LedgerEntry[], xpDelta = 0) {
+  private async commit(
+    s: PlayerSession,
+    next: CityState,
+    ledger: LedgerEntry[],
+    xpDelta = 0,
+    extra: { gems?: number; questId?: string } = {},
+  ) {
     try {
-      const version = await this.repo.commitCity({ city: next, expectedVersion: s.city.version, ledger, xpDelta });
+      const version = await this.repo.commitCity({
+        city: next,
+        expectedVersion: s.city.version,
+        ledger,
+        xpDelta,
+        gemsDelta: extra.gems,
+        questId: extra.questId,
+      });
       s.city = { ...next, version };
-      if (xpDelta) s.player = { ...s.player, xp: s.player.xp + xpDelta };
+      const playerChanged = xpDelta || extra.gems || extra.questId;
+      if (playerChanged) {
+        s.player = {
+          ...s.player,
+          xp: s.player.xp + xpDelta,
+          gems: s.player.gems + (extra.gems ?? 0),
+          questsClaimed: extra.questId ? [...s.player.questsClaimed, extra.questId] : s.player.questsClaimed,
+        };
+      }
       this.emit(s.player.id, { type: 'city', serverTime: Date.now(), city: this.cityDTO(s) });
-      if (xpDelta) this.emit(s.player.id, { type: 'player', player: this.playerDTO(s) });
+      if (playerChanged) this.emit(s.player.id, { type: 'player', player: this.playerDTO(s) });
     } catch (e) {
       if (e instanceof VersionConflictError) {
         const fresh = await this.repo.getCityByPlayer(s.player.id);

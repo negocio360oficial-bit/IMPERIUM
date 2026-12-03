@@ -6,6 +6,9 @@ import { useGame } from '../state/gameStore';
 import { PanelHost } from '../ui/panels/PanelHost';
 import { ActionBar } from '../ui/hud/ActionBar';
 import { ChatPanel } from '../ui/hud/ChatPanel';
+import { QuestTracker } from '../ui/hud/QuestTracker';
+import { Tutorial } from '../ui/hud/Tutorial';
+import { audio } from '../audio/audio';
 import { EventsPanel } from '../ui/hud/EventsPanel';
 import { Minimap } from '../ui/hud/Minimap';
 import { SideMenu } from '../ui/hud/SideMenu';
@@ -57,6 +60,13 @@ function Game({ onAuthError }: { onAuthError: () => void }) {
     return () => gameClient.stop();
   }, []);
 
+  // El audio del navegador solo puede arrancar tras un gesto del jugador.
+  useEffect(() => {
+    const unlock = () => audio.unlock();
+    window.addEventListener('pointerdown', unlock, { once: true });
+    return () => window.removeEventListener('pointerdown', unlock);
+  }, []);
+
   useEffect(() => {
     if (status === 'auth_error' && !hasCity) {
       // Sesión inválida o caducada: volver al acceso.
@@ -89,6 +99,7 @@ function Game({ onAuthError }: { onAuthError: () => void }) {
                 <ActionBar />
                 <ChatPanel />
                 <Minimap />
+                <QuestTracker />
               </>
             )}
             <ConnectionBanner />
@@ -97,6 +108,7 @@ function Game({ onAuthError }: { onAuthError: () => void }) {
           {screen === 'map' && <MapScreen />}
           {screen !== 'city' && screen !== 'map' && <ModuleScreen screen={screen} />}
           <PanelHost />
+          {sceneReady && <Tutorial />}
         </>
       )}
       {loading && <LoadingScreen progress={hasCity ? 30 + sceneProgress * 0.7 : 15} text={loadText} />}

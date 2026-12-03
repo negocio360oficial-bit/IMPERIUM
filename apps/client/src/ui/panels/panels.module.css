@@ -73,3 +73,14 @@
 @media (max-width: 640px) {
   .hero { flex-direction: column; align-items: center; }
 }
+
+/* Perfil y misiones */
+.profileHead { display: flex; align-items: center; gap: 16px; margin-bottom: 6px; }
+.profileName { font-family: var(--font-title, Cinzel, Georgia, serif); font-size: 22px; color: #f3dfa6; margin-bottom: 4px; }
+.formGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin-top: 10px; }
+.formGrid input { padding: 9px 10px; border-radius: 6px; border: 1px solid rgba(138,106,52,.55); background: rgba(0,0,0,.35); color: var(--text, #f1e6cc); font: inherit; }
+.ok { color: #9fdc8a; margin: 10px 0 0; }
+.err { color: #ff9a8a; margin: 10px 0 0; }
+.dim { opacity: .55; }
+.questNum { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: rgba(0,0,0,.35); border: 1px solid rgba(211,154,42,.6); color: #f3dfa6; font-weight: 700; }
+.grow { flex: 1; min-width: 0; }

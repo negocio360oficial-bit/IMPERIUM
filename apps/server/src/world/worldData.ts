@@ -1,5 +1,6 @@
 import {
   BUILDING_TYPES,
+  newBuilding,
   type BuildingType,
   type CityState,
   type Resources,
@@ -115,7 +116,7 @@ export interface StarterProfile {
 export function starterProfile(kind: 'demo' | 'fresh', cityName: string, now: number): StarterProfile {
   const levels = kind === 'demo' ? DEMO_LEVELS : FRESH_LEVELS;
   const buildings = Object.fromEntries(
-    BUILDING_TYPES.map((t) => [t, { type: t, level: levels[t], construction: null }]),
+    BUILDING_TYPES.map((t) => [t, newBuilding(t, levels[t], now)]),
   ) as CityState['buildings'];
   return {
     title: 'Lord',

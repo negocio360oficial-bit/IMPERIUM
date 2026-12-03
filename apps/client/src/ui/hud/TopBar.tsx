@@ -13,12 +13,16 @@ export function ProfileCard() {
   const pct = Math.min(100, ((player.xp - player.xpLevelStart) / span) * 100);
   return (
     <div className={s.profile}>
-      <div className={s.avatarWrap} title={`${player.title} ${player.name}`}>
+      <button
+        className={`${s.avatarWrap} ${s.avatarBtn}`}
+        title={`${player.title} ${player.name} · Ver perfil`}
+        onClick={() => useGame.getState().openPanel({ kind: 'profile' })}
+      >
         <div className={s.avatarFrame}>
           <LordAvatar size={92} />
         </div>
         <div className={s.vip}>VIP {player.vipLevel}</div>
-      </div>
+      </button>
       <div className={s.profileCard}>
         <div className={s.lordName}>
           {player.title} {player.name}
@@ -65,7 +69,7 @@ export function ResourceBar() {
               key={k}
               className={`${s.res} ${full ? s.full : ''}`}
               onClick={() => openPanel({ kind: 'resource', key: k })}
-              title={`${RESOURCE_LABELS[k]}: ${fmt(res[k])} · +${fmt(city.ratesPerHour[k])}/h${full ? ' · Almacén lleno' : ''}`}
+              title={`${RESOURCE_LABELS[k]}: ${fmt(res[k])} · +${fmt(city.ratesPerHour[k])}/h automático · +${fmt(city.harvestPerHour[k])}/h al recolectar${full ? ' · Almacén lleno' : ''}`}
             >
               <Icon size={30} />
               <span className={s.resValue}>{fmt(res[k])}</span>

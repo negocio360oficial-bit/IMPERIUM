@@ -3,6 +3,7 @@ import {
   BUILDING_TYPES,
   RESOURCE_KEYS,
   isBuildingType,
+  newBuilding,
   type BuildingState,
   type CityState,
   type Resources,
@@ -47,6 +48,8 @@ function toPlayer(r: Row): PlayerRecord {
     gems: num(r.gems),
     kingdomId: (r.kingdom_id as string | null) ?? null,
     allianceId: (r.alliance_id as string | null) ?? null,
+    questsClaimed: Array.isArray(r.quests_claimed) ? (r.quests_claimed as unknown[]).map(String) : [],
+    createdAt: ms(r.created_at),
   };
 }
 
@@ -66,7 +69,7 @@ function toKingdom(r: Row): KingdomRecord {
 function toCity(r: Row): CityState {
   const resources = Object.fromEntries(RESOURCE_KEYS.map((k) => [k, num(r[k])])) as Resources;
   const buildings = Object.fromEntries(
-    BUILDING_TYPES.map((t) => [t, { type: t, level: 0, construction: null } satisfies BuildingState]),
+    BUILDING_TYPES.map((t) => [t, newBuilding(t, 0, ms(r.resources_at))]),
   ) as CityState['buildings'];
   for (const b of (r.city_buildings as Row[] | null) ?? []) {
     if (!isBuildingType(b.building_type)) continue;
@@ -76,7 +79,9 @@ function toCity(r: Row): CityState {
       construction: b.target_level
         ? { targetLevel: num(b.target_level), startedAt: ms(b.construction_started_at), endsAt: ms(b.construction_ends_at) }
         : null,
-    };
+      collectedAt: ms(b.collected_at) || ms(r.resources_at),
+      banked: num(b.banked),
+    } satisfies BuildingState;
   }
   return {
     id: String(r.id),
@@ -98,6 +103,8 @@ function buildingsPayload(city: Pick<CityState, 'buildings'>) {
       targetLevel: b.construction?.targetLevel ?? null,
       startedAt: iso(b.construction?.startedAt),
       endsAt: iso(b.construction?.endsAt),
+      collectedAt: iso(b.collectedAt),
+      banked: Math.max(0, b.banked),
     };
   });
 }
@@ -170,7 +177,7 @@ export class SupabaseRepository implements GameRepository {
     return data ? toCity(data) : null;
   }
 
-  async commitCity({ city, expectedVersion, ledger, xpDelta }: CommitInput) {
+  async commitCity({ city, expectedVersion, ledger, xpDelta, gemsDelta, questId }: CommitInput) {
     const { data, error } = await this.db.rpc('imperium_commit_city', {
       p_city_id: city.id,
       p_expected_version: expectedVersion,
@@ -184,6 +191,8 @@ export class SupabaseRepository implements GameRepository {
         balanceAfter: intResources(l.balanceAfter),
       })),
       p_xp_delta: xpDelta,
+      p_gems_delta: gemsDelta ?? 0,
+      p_quest: questId ?? null,
     });
     if (error) {
       if (error.message.includes('version_conflict')) throw new VersionConflictError();

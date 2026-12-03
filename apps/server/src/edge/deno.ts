@@ -32,7 +32,7 @@ Deno.serve((req) =>
   handleGameRequest(req, {
     repo,
     gameSpeed: Number.isFinite(speed) && speed > 0 ? speed : 1,
-    starter: Deno.env.get('STARTER_PROFILE') === 'fresh' ? 'fresh' : 'demo',
+    starter: Deno.env.get('STARTER_PROFILE') === 'demo' ? 'demo' : 'fresh',
     allowedOrigins,
     async createAccount(email, password, username) {
       const { error } = await admin.auth.admin.createUser({

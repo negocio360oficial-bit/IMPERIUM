@@ -1,6 +1,7 @@
 import { BUILDINGS, BUILDING_TYPES, type BuildingType } from './buildings.js';
 import {
   RESOURCE_KEYS,
+  addResources,
   emptyResources,
   hasEnough,
   missingResources,
@@ -25,6 +26,14 @@ export interface BuildingState {
   type: BuildingType;
   level: number;
   construction: ConstructionState | null;
+  /** Edificios productores: última recolección (epoch ms). */
+  collectedAt: number;
+  /** Producción guardada al cambiar de nivel, pendiente de recolectar. */
+  banked: number;
+}
+
+export function newBuilding(type: BuildingType, level: number, now: number): BuildingState {
+  return { type, level, construction: null, collectedAt: now, banked: 0 };
 }
 
 export interface CityState {
@@ -73,10 +82,19 @@ export function storageCapacity(city: Pick<CityState, 'buildings'>): number {
   return Math.round(BASE_STORAGE + 20_000 * Math.pow(1.33, lvl - 1));
 }
 
-/** Producción por hora de la ciudad (antes de aplicar la velocidad del mundo). */
-export function cityRates(city: Pick<CityState, 'buildings'>): Resources {
+/**
+ * Producción automática por hora (antes de la velocidad del mundo): la del
+ * castillo, que entra sola en el almacén.
+ */
+export function passiveRates(): Resources {
   const rates = emptyResources();
   for (const k of RESOURCE_KEYS) rates[k] = CASTLE_BASE_PRODUCTION[k] ?? 0;
+  return rates;
+}
+
+/** Producción por hora de los edificios productores, que hay que recolectar. */
+export function harvestRates(city: Pick<CityState, 'buildings'>): Resources {
+  const rates = emptyResources();
   for (const type of BUILDING_TYPES) {
     const prod = BUILDINGS[type].production;
     if (!prod) continue;
@@ -85,15 +103,86 @@ export function cityRates(city: Pick<CityState, 'buildings'>): Resources {
   return rates;
 }
 
+/** Producción total por hora (automática + recolectable). */
+export function cityRates(city: Pick<CityState, 'buildings'>): Resources {
+  return addResources(passiveRates(), harvestRates(city));
+}
+
+// ── Recolección ─────────────────────────────────────────────────────────
+/** Horas de producción que un edificio acumula antes de detenerse. */
+export const HARVEST_CAP_HOURS = 4;
+
+export function isProducer(type: BuildingType): boolean {
+  return !!BUILDINGS[type].production;
+}
+
+/** Máximo que puede acumular un edificio productor. */
+export function harvestCap(type: BuildingType, level: number): number {
+  return Math.max(0, productionPerHour(type, level) * HARVEST_CAP_HOURS);
+}
+
+/** Producción acumulada (sin recolectar) de un edificio en `now`. */
+export function pendingHarvest(b: BuildingState, now: number, gameSpeed = 1): number {
+  if (!isProducer(b.type) || b.level <= 0) return b.banked;
+  const hours = (Math.max(0, now - b.collectedAt) / 3_600_000) * gameSpeed;
+  const cap = harvestCap(b.type, b.level);
+  return Math.min(Math.max(cap, b.banked), b.banked + productionPerHour(b.type, b.level) * hours);
+}
+
+/** Guarda lo acumulado al nivel actual (antes de cambiar de nivel). */
+export function bankHarvest(b: BuildingState, at: number, gameSpeed = 1): BuildingState {
+  return { ...b, banked: pendingHarvest(b, at, gameSpeed), collectedAt: at };
+}
+
+export interface CollectResult {
+  city: CityState;
+  gained: Partial<Resources>;
+  /** Edificios de los que se recolectó algo. */
+  from: BuildingType[];
+  /** `true` si algo se quedó sin recoger por falta de espacio en el almacén. */
+  storageFull: boolean;
+}
+
 /**
- * Liquida la producción acumulada hasta `now`. Los recursos que ya superan la
+ * Recolecta la producción acumulada de los edificios indicados (todos si no
+ * se indica ninguno). Lo que no cabe en el almacén se queda en el edificio.
+ */
+export function collectHarvest(city: CityState, now: number, gameSpeed: number, only?: BuildingType): CollectResult {
+  let next = settleResources(city, now, gameSpeed);
+  next = { ...next, resources: { ...next.resources }, buildings: { ...next.buildings } };
+  const cap = storageCapacity(next);
+  const gained: Partial<Resources> = {};
+  const from: BuildingType[] = [];
+  let storageFull = false;
+  for (const type of BUILDING_TYPES) {
+    if (only && type !== only) continue;
+    const prod = BUILDINGS[type].production;
+    const b = next.buildings[type];
+    if (!prod) continue;
+    const pending = pendingHarvest(b, now, gameSpeed);
+    const whole = Math.floor(pending);
+    if (whole < 1) continue;
+    const space = Math.max(0, Math.floor(cap - next.resources[prod.resource]));
+    const take = Math.min(whole, space);
+    if (take < whole) storageFull = true;
+    if (take <= 0) continue;
+    next.resources[prod.resource] += take;
+    gained[prod.resource] = (gained[prod.resource] ?? 0) + take;
+    next.buildings[type] = { ...b, banked: pending - take, collectedAt: now };
+    from.push(type);
+  }
+  return { city: next, gained, from, storageFull };
+}
+
+/**
+ * Liquida la producción automática (castillo) hasta `now`. Los recursos que ya superan la
  * capacidad no se reducen, simplemente dejan de crecer.
  */
 export function settleResources(city: CityState, now: number, gameSpeed = 1): CityState {
   const dtMs = now - city.resourcesAt;
   if (dtMs <= 0) return city;
   const hours = (dtMs / 3_600_000) * gameSpeed;
-  const rates = cityRates(city);
+  const rates = passiveRates();
   const cap = storageCapacity(city);
   const resources = { ...city.resources };
   for (const k of RESOURCE_KEYS) {

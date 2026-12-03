@@ -26,6 +26,8 @@ export interface PlayerRecord {
   gems: number;
   kingdomId: string | null;
   allianceId: string | null;
+  questsClaimed: string[];
+  createdAt: number;
 }
 
 export interface KingdomRecord {
@@ -67,7 +69,7 @@ export interface ChatRecord {
   at: number;
 }
 
-export type LedgerReason = 'starter_grant' | 'construction_start' | 'construction_complete';
+export type LedgerReason = 'starter_grant' | 'construction_start' | 'construction_complete' | 'collect' | 'quest_reward';
 
 export interface LedgerEntry {
   requestId: string | null;
@@ -77,7 +79,7 @@ export interface LedgerEntry {
 }
 
 export interface NewPlayerInput {
-  player: Omit<PlayerRecord, 'kingdomId' | 'allianceId'>;
+  player: Omit<PlayerRecord, 'kingdomId' | 'allianceId' | 'questsClaimed' | 'createdAt'>;
   kingdom: Omit<KingdomRecord, 'id' | 'ownerId'>;
   city: Omit<CityState, 'id' | 'playerId' | 'version'>;
 }
@@ -103,6 +105,9 @@ export interface CommitInput {
   expectedVersion: number;
   ledger: LedgerEntry[];
   xpDelta: number;
+  gemsDelta?: number;
+  /** Misión reclamada en esta operación (falla con DuplicateRequestError si ya lo estaba). */
+  questId?: string;
 }
 
 export interface GameRepository {
