@@ -175,9 +175,10 @@ async function resolveReturn(repo: GameRepository, m: MarchRecord, selfId: strin
   const added: Partial<Resources> = {};
   for (const k of LOOT_KEYS) {
     const before = next.resources[k];
-    const after = Math.max(before, Math.min(cap, before + (m.loot[k] ?? 0)));
-    if (after > before) added[k] = Math.floor(after - before);
-    next.resources[k] = before + (added[k] ?? 0);
+    // Entero exacto: el botín cabe hasta el hueco que deja el Almacén (sin errores de coma flotante).
+    const take = Math.min(m.loot[k] ?? 0, Math.max(0, Math.floor(cap - before)));
+    if (take > 0) added[k] = take;
+    next.resources[k] = before + take;
   }
   await repo.commitCity({
     city: next,
