@@ -5,14 +5,19 @@ import {
   NameTakenError,
   VersionConflictError,
   type AllianceRecord,
+  type CampRecord,
   type ChatRecord,
   type CommitInput,
   type GameEventRecord,
   type GameRepository,
   type KingdomRecord,
+  type MapCityRecord,
+  type MarchRecord,
   type NewPlayerInput,
   type PlayerRecord,
+  type ReportRecord,
 } from './repository.js';
+import { generateCamps } from '../world/camps.js';
 
 /**
  * Persistencia en memoria con la misma semántica que la base de datos
@@ -27,6 +32,9 @@ export class MemoryRepository implements GameRepository {
   private events: GameEventRecord[] = [];
   private chat: ChatRecord[] = [];
   private requestIds = new Set<string>();
+  private marches = new Map<string, MarchRecord>();
+  private camps = new Map<string, CampRecord>(generateCamps().map((c) => [c.id, { ...c, defeatedUntil: null }]));
+  private reports: ReportRecord[] = [];
   private seq = 0;
 
   async getPlayer(id: string) {
@@ -55,7 +63,7 @@ export class MemoryRepository implements GameRepository {
     return c ? structuredClone(c) : null;
   }
 
-  async commitCity({ city, expectedVersion, ledger, xpDelta, gemsDelta, questId }: CommitInput) {
+  async commitCity({ city, expectedVersion, ledger, xpDelta, gemsDelta, questId, effects }: CommitInput) {
     const current = this.cities.get(city.playerId);
     if (!current || current.version !== expectedVersion) throw new VersionConflictError();
     const owner = this.players.get(city.playerId);
@@ -63,6 +71,18 @@ export class MemoryRepository implements GameRepository {
     for (const l of ledger) {
       if (l.requestId && this.requestIds.has(`${city.playerId}:${l.requestId}`)) throw new DuplicateRequestError();
     }
+    // Comprobaciones de guerra antes de escribir nada (todo o nada).
+    const tr = effects?.marchTransition;
+    if (tr && this.marches.get(tr.id)?.state !== tr.from) throw new VersionConflictError();
+    const cd = effects?.campDefeat;
+    if (cd) {
+      const camp = this.camps.get(cd.id);
+      if (!camp || (camp.defeatedUntil !== null && camp.defeatedUntil > cd.at)) throw new VersionConflictError();
+    }
+    if (effects?.marchInsert) this.marches.set(effects.marchInsert.id, structuredClone(effects.marchInsert));
+    if (tr) this.marches.set(tr.id, { ...this.marches.get(tr.id)!, state: tr.to, troops: { ...tr.troops }, loot: { ...tr.loot } });
+    if (cd) this.camps.get(cd.id)!.defeatedUntil = cd.until;
+    for (const r of effects?.reports ?? []) this.reports.push(structuredClone(r));
     for (const l of ledger) if (l.requestId) this.requestIds.add(`${city.playerId}:${l.requestId}`);
     const version = expectedVersion + 1;
     this.cities.set(city.playerId, structuredClone({ ...city, version }));
@@ -118,5 +138,50 @@ export class MemoryRepository implements GameRepository {
     return this.chat
       .filter((m) => m.channel === channel && (channel === 'world' || m.allianceId === allianceId))
       .slice(-limit);
+  }
+
+  // ── Guerra ───────────────────────────────────────────────────────────
+  async listDueMarches(playerId: string, now: number) {
+    return [...this.marches.values()]
+      .filter(
+        (m) =>
+          (m.playerId === playerId && ((m.state === 'outbound' && m.arriveAt <= now) || (m.state === 'returning' && m.returnAt <= now))) ||
+          (m.targetPlayerId === playerId && m.state === 'outbound' && m.arriveAt <= now),
+      )
+      .map((m) => structuredClone(m));
+  }
+
+  async listActiveMarches(playerId: string) {
+    const all = [...this.marches.values()];
+    return {
+      own: all.filter((m) => m.playerId === playerId && m.state !== 'done').map((m) => structuredClone(m)),
+      incoming: all.filter((m) => m.targetPlayerId === playerId && m.state === 'outbound').map((m) => structuredClone(m)),
+    };
+  }
+
+  async listCamps() {
+    return [...this.camps.values()].map((c) => ({ ...c }));
+  }
+
+  async getCamp(id: string) {
+    const c = this.camps.get(id);
+    return c ? { ...c } : null;
+  }
+
+  async listMapCities(): Promise<MapCityRecord[]> {
+    return [...this.players.values()].map((p) => ({
+      playerId: p.id,
+      name: p.name,
+      kingdomId: p.kingdomId,
+      castleLevel: this.cities.get(p.id)?.buildings.castle.level ?? 0,
+    }));
+  }
+
+  async listReports(playerId: string, limit: number) {
+    return this.reports
+      .filter((r) => r.attackerId === playerId || r.defenderId === playerId)
+      .slice(-limit)
+      .reverse()
+      .map((r) => structuredClone(r));
   }
 }

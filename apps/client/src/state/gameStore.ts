@@ -1,11 +1,14 @@
 import { create } from 'zustand';
 import type {
+  BattleReportDTO,
   BuildingType,
   ChatMessageDTO,
   CityDTO,
   GameEventDTO,
+  MapDTO,
   PlayerDTO,
   ResourceKey,
+  TargetKind,
   WorldDTO,
 } from '@imperium/shared';
 
@@ -40,6 +43,8 @@ export type Panel =
   | { kind: 'quests' }
   | { kind: 'research' }
   | { kind: 'army' }
+  | { kind: 'attack'; targetKind: TargetKind; targetId: string }
+  | { kind: 'reports' }
   | null;
 
 export interface Notice {
@@ -58,6 +63,12 @@ interface GameState {
   cityReceivedAt: number;
   clockOffset: number;
   world: WorldDTO | null;
+  /** Mapa del mundo (casillas, ciudades y campamentos). */
+  map: MapDTO | null;
+  /** Informes de batalla (se cargan al abrir el panel). */
+  reports: BattleReportDTO[] | null;
+  /** Aumenta con cada batalla o regreso: el mapa y los informes se recargan. */
+  warSeq: number;
   events: GameEventDTO[];
   chat: ChatMessageDTO[];
   screen: Screen;
@@ -73,7 +84,10 @@ interface GameState {
   sceneProgress: number;
 
   setStatus(s: ConnStatus, msg?: string | null): void;
-  setWelcome(d: { player: PlayerDTO; city: CityDTO; world: WorldDTO; events: GameEventDTO[]; chat: ChatMessageDTO[]; serverTime: number }): void;
+  setWelcome(d: { player: PlayerDTO; city: CityDTO; world: WorldDTO; map: MapDTO; events: GameEventDTO[]; chat: ChatMessageDTO[]; serverTime: number }): void;
+  setMap(m: MapDTO): void;
+  setReports(r: BattleReportDTO[] | null): void;
+  bumpWar(): void;
   setCity(city: CityDTO, serverTime: number): void;
   setPlayer(p: PlayerDTO): void;
   addChat(m: ChatMessageDTO): void;
@@ -115,6 +129,9 @@ const initial = {
   cityReceivedAt: 0,
   clockOffset: 0,
   world: null,
+  map: null,
+  reports: null,
+  warSeq: 0,
   events: [],
   chat: [],
   screen: 'city' as Screen,
@@ -139,6 +156,7 @@ export const useGame = create<GameState>((set) => ({
       cityReceivedAt: Date.now(),
       clockOffset: d.serverTime - Date.now(),
       world: d.world,
+      map: d.map,
       events: d.events,
       chat: d.chat,
       status: 'online',
@@ -146,6 +164,9 @@ export const useGame = create<GameState>((set) => ({
     }),
   setCity: (city, serverTime) => set({ city, cityReceivedAt: Date.now(), clockOffset: serverTime - Date.now() }),
   setPlayer: (player) => set({ player }),
+  setMap: (map) => set({ map }),
+  setReports: (reports) => set({ reports }),
+  bumpWar: () => set((s) => ({ warSeq: s.warSeq + 1 })),
   addChat: (m) => set((s) => ({ chat: [...s.chat.slice(-199), m] })),
   setScreen: (screen) => set({ screen, panel: null }),
   openPanel: (panel) => set({ panel }),
@@ -169,3 +190,6 @@ export const useGame = create<GameState>((set) => ({
   setSceneProgress: (sceneProgress, ready) => set((s) => ({ sceneProgress, sceneReady: ready ?? s.sceneReady })),
   reset: () => set({ ...initial }),
 }));
+
+// Solo en desarrollo: acceso al estado desde la consola y las pruebas de interfaz.
+if (import.meta.env.DEV) (globalThis as unknown as { __store: typeof useGame }).__store = useGame;

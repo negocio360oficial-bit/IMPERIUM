@@ -22,6 +22,7 @@ import { useGame } from '../../state/gameStore';
 import { fmt, fmtDuration } from '../format';
 import { useLiveResources, useServerNow } from '../hooks';
 import { ClockIcon, FlaskIcon, RESOURCE_ICONS, ShieldIcon, SwordIcon } from '../icons';
+import { MarchList } from '../world/MarchList';
 import { Modal } from './Modal';
 import p from './panels.module.css';
 
@@ -239,6 +240,14 @@ export function ArmyPanel() {
         </p>
       )}
 
+      <div className={p.section}>
+        <h3 className="title">Marchas</h3>
+        <MarchList />
+        <button className={`btn btn-secondary ${p.linkBtn}`} onClick={() => useGame.getState().setScreen('map')}>
+          Abrir el mapa para atacar
+        </button>
+      </div>
+
       {barracks === 0 ? (
         <div className={p.info}>
           Construye el Cuartel para entrenar tropas.{' '}
@@ -286,8 +295,9 @@ export function ArmyPanel() {
           <div className={p.stat}><small>Tropas</small><b>{fmt(d.troops)}</b></div>
         </div>
         <p className={p.info}>
-          La defensa la calcula el servidor con la muralla, la torre, tus tropas y tus investigaciones. Todavía no hay ataques entre
-          jugadores: el combate y los movimientos en el mapa llegan en la Fase 3, y entonces usarán estos valores.
+          Cuando otro señor te ataca, el servidor compara su ataque con esta defensa (muralla, torre, tropas en casa e investigaciones). Si
+          pierdes, pierdes el 70 % de las tropas en casa y el 25 % de los recursos que no protege tu Almacén. Las ciudades con Castillo por
+          debajo de 5 están protegidas.
         </p>
       </div>
     </Modal>

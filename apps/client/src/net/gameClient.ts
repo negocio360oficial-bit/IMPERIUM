@@ -1,4 +1,4 @@
-import { TECHS, UNITS, questById, type BuildingType, type TechId, type UnitType } from '@imperium/shared';
+import { TECHS, UNITS, questById, totalTroops, type BuildingType, type TargetKind, type TechId, type TroopCounts, type UnitType } from '@imperium/shared';
 import { audio } from '../audio/audio';
 import { config } from '../config';
 import { toScene } from '../game/bridge';
@@ -78,6 +78,19 @@ class GameClient {
   async train(unit: UnitType, count: number): Promise<Result> {
     const u = UNITS[unit];
     return this.guarded(() => this.transport.train(unit, count), `Entrenando ${count} ${count === 1 ? u.name.toLowerCase() : u.plural.toLowerCase()}.`);
+  }
+
+  /** Envía tropas a un campamento o a otra ciudad. */
+  async march(targetKind: TargetKind, targetId: string, troops: TroopCounts, targetName: string): Promise<Result> {
+    return this.guarded(() => this.transport.march(targetKind, targetId, troops), `${totalTroops(troops)} tropas en marcha hacia ${targetName}.`);
+  }
+
+  loadMap(): Promise<Result> {
+    return this.transport.loadMap();
+  }
+
+  loadReports(): Promise<Result> {
+    return this.transport.loadReports();
   }
 
   private async guarded(fn: () => Promise<Result>, okText: string): Promise<Result> {

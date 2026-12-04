@@ -2,6 +2,9 @@ import {
   BUILDING_TYPES,
   type BuildingType,
   type CityState,
+  type IncomingDTO,
+  type MarchDTO,
+  type TroopCounts,
   type Resources,
   type ServerMessage,
   type TechId,
@@ -16,7 +19,9 @@ import {
   type GameRepository,
   type LedgerEntry,
   type PlayerRecord,
+  type WarEffects,
 } from '../persistence/repository.js';
+import { buildMap, listReports, processWar, startMarch, warView, type MarchTarget } from './war.js';
 import {
   GameError,
   claimQuest,
@@ -47,6 +52,8 @@ interface PlayerSession {
   queue: Promise<unknown>;
   recent: Map<string, { ok: true; gained?: Partial<Resources> } | { ok: false; code: string; message: string }>;
   connections: number;
+  /** Marchas propias y ataques entrantes (se refresca tras cada cambio de guerra). */
+  war: { marches: MarchDTO[]; incoming: IncomingDTO[] };
 }
 
 export type Emit = (playerId: string, msg: ServerMessage) => void;
@@ -97,6 +104,7 @@ export class GameService {
       queue: Promise.resolve(),
       recent: new Map(),
       connections: 1,
+      war: await warView(this.repo, p.id),
     };
     const raced = this.sessions.get(userId);
     if (raced) {
@@ -104,7 +112,10 @@ export class GameService {
       return raced;
     }
     this.sessions.set(userId, session);
-    await this.enqueue(session, () => this.completeDue(session, Date.now()));
+    await this.enqueue(session, async () => {
+      await this.processWar(session, Date.now());
+      await this.completeDue(session, Date.now());
+    });
     return session;
   }
 
@@ -139,6 +150,7 @@ export class GameService {
     await this.enqueue(s, async () => {
       try {
         const now = Date.now();
+        await this.processWar(s, now);
         await this.completeDue(s, now);
         const r = startUpgrade(s.city, type, reqId, now, { gameSpeed: this.config.gameSpeed, vipLevel: s.player.vipLevel });
         await this.commit(s, r.city, r.ledger);
@@ -166,6 +178,7 @@ export class GameService {
     return this.enqueue(s, async () => {
       try {
         const now = Date.now();
+        await this.processWar(s, now);
         await this.completeDue(s, now);
         const gained = await op(s, now);
         this.remember(s, reqId, { ok: true, gained });
@@ -211,9 +224,55 @@ export class GameService {
     });
   }
 
+  march(userId: string, reqId: string, target: MarchTarget, troops: TroopCounts) {
+    return this.run(userId, reqId, async (s, now) => {
+      const r = await startMarch(this.repo, s.city, s.player, target, troops, reqId, now, { gameSpeed: this.config.gameSpeed });
+      await this.commit(s, r.city, r.ledger, 0, { effects: { marchInsert: r.march } });
+      await this.refreshWar(s);
+      // El defensor (si está conectado) ve el ataque entrante.
+      const def = r.march.targetPlayerId ? this.sessions.get(r.march.targetPlayerId) : undefined;
+      if (def) await this.refreshWar(def);
+      logger.info('marcha enviada', { userId, target: r.march.targetName, sec: r.timeSec });
+      return undefined;
+    });
+  }
+
+  async map(userId: string) {
+    return buildMap(this.repo, userId);
+  }
+
+  async reports(userId: string) {
+    return listReports(this.repo, userId);
+  }
+
+  /** Resuelve marchas vencidas y refresca las sesiones afectadas. */
+  private async processWar(s: PlayerSession, now: number) {
+    const r = await processWar(this.repo, s.player.id, now, { gameSpeed: this.config.gameSpeed });
+    if (r.touched.size === 0) return;
+    for (const id of r.touched) {
+      const other = this.sessions.get(id);
+      if (!other) continue;
+      const [city, player] = await Promise.all([this.repo.getCityByPlayer(id), this.repo.getPlayer(id)]);
+      if (city) other.city = city;
+      if (player) other.player = player;
+      await this.refreshWar(other);
+      this.emit(id, { type: 'player', player: this.playerDTO(other) });
+    }
+    await this.refreshWar(s);
+    for (const event of r.completed) this.emit(s.player.id, { type: 'completed', event });
+  }
+
+  private async refreshWar(s: PlayerSession) {
+    s.war = await warView(this.repo, s.player.id);
+    this.emit(s.player.id, { type: 'city', serverTime: Date.now(), city: this.cityDTO(s) });
+  }
+
   async sync(userId: string) {
     const s = this.requireSession(userId);
-    await this.enqueue(s, () => this.completeDue(s, Date.now()));
+    await this.enqueue(s, async () => {
+      await this.processWar(s, Date.now());
+      await this.completeDue(s, Date.now());
+    });
     this.emit(userId, { type: 'city', serverTime: Date.now(), city: this.cityDTO(s) });
   }
 
@@ -233,7 +292,7 @@ export class GameService {
     next: CityState,
     ledger: LedgerEntry[],
     xpDelta = 0,
-    extra: { gems?: number; questId?: string } = {},
+    extra: { gems?: number; questId?: string; effects?: WarEffects } = {},
   ) {
     try {
       const version = await this.repo.commitCity({
@@ -243,6 +302,7 @@ export class GameService {
         xpDelta,
         gemsDelta: extra.gems,
         questId: extra.questId,
+        effects: extra.effects,
       });
       s.city = { ...next, version };
       const playerChanged = xpDelta || extra.gems || extra.questId;
@@ -284,9 +344,14 @@ export class GameService {
           return c !== null && c.endsAt <= now;
         }) ||
         (s.city.researchJob !== null && s.city.researchJob.endsAt <= now) ||
-        s.city.training.some((b) => b.endsAt <= now);
+        s.city.training.some((b) => b.endsAt <= now) ||
+        s.war.marches.some((m) => (m.state === 'outbound' ? m.arriveAt : m.returnAt) <= now) ||
+        s.war.incoming.some((m) => m.arriveAt <= now);
       if (due) {
-        this.enqueue(s, () => this.completeDue(s, now)).catch((e) =>
+        this.enqueue(s, async () => {
+          await this.processWar(s, now);
+          await this.completeDue(s, now);
+        }).catch((e) =>
           logger.error('error completando construcción', { player: s.player.id, err: String(e) }),
         );
       }
@@ -294,7 +359,7 @@ export class GameService {
   }
 
   cityDTO(s: PlayerSession) {
-    return toCityDTO(s.city, Date.now(), { gameSpeed: this.config.gameSpeed, vipLevel: s.player.vipLevel });
+    return toCityDTO(s.city, Date.now(), { gameSpeed: this.config.gameSpeed, vipLevel: s.player.vipLevel }, s.war);
   }
 
   playerDTO(s: PlayerSession) {

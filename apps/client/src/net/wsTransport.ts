@@ -1,7 +1,9 @@
 import {
   PROTOCOL_VERSION,
   type BuildingType,
+  type TargetKind,
   type TechId,
+  type TroopCounts,
   type UnitType,
   type ClientMessage,
   type ServerMessage,
@@ -118,6 +120,12 @@ export class WsTransport implements GameTransport {
       case 'chat':
         store.addChat(msg.message);
         break;
+      case 'map':
+        store.setMap(msg.map);
+        break;
+      case 'reports':
+        store.setReports(msg.reports);
+        break;
       case 'completed':
         notifyCompleted([msg.event]);
         break;
@@ -187,6 +195,18 @@ export class WsTransport implements GameTransport {
 
   train(unit: UnitType, count: number): Promise<Result> {
     return this.request((reqId) => ({ type: 'city.train', reqId, unit, count }));
+  }
+
+  march(targetKind: TargetKind, targetId: string, troops: TroopCounts): Promise<Result> {
+    return this.request((reqId) => ({ type: 'army.march', reqId, targetKind, targetId, troops }));
+  }
+
+  loadMap(): Promise<Result> {
+    return this.request((reqId) => ({ type: 'world.map', reqId }));
+  }
+
+  loadReports(): Promise<Result> {
+    return this.request((reqId) => ({ type: 'reports.list', reqId }));
   }
 
   sendChat(channel: 'world' | 'alliance', text: string): Promise<Result> {

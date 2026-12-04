@@ -233,3 +233,124 @@ async function setupFresh() {
   };
   return { call };
 }
+
+// ── Fase 3: mapa, marchas y combate ─────────────────────────────────────
+test('marcha a un campamento: idempotente, batalla, informe, botín y regreso', async () => {
+  const { call, advance } = await setup();
+  const t = `user:${randomUUID()}`;
+  const boot = await call(t, { action: 'bootstrap' });
+  assert.ok(boot.body.map.camps.length > 10, 'el mapa trae campamentos');
+  const camp = boot.body.map.camps.find((c: any) => c.level === 1);
+  const cav = boot.body.city.troops.cavalry;
+
+  const reqId = randomUUID();
+  const send = { action: 'march', reqId, targetKind: 'camp', targetId: camp.id, troops: { spearman: 0, archer: 0, cavalry: 200 } };
+  const a = await call(t, send);
+  assert.equal(a.status, 200, JSON.stringify(a.body));
+  const b = await call(t, send);
+  assert.equal(b.status, 200);
+  assert.equal(b.body.city.marches.length, 1, 'reenvío idempotente: una sola marcha');
+  assert.equal(b.body.city.troops.cavalry, cav - 200, 'las tropas salen una sola vez');
+  const m = b.body.city.marches[0];
+  assert.ok(m.arriveAt > m.departAt && m.returnAt - m.arriveAt === m.arriveAt - m.departAt);
+
+  advance(m.arriveAt - Date.now() + 1000);
+  const c = await call(t, { action: 'sync' });
+  const battle = c.body.completed.find((e: any) => e.kind === 'battle');
+  assert.ok(battle?.win, 'gana contra un campamento de nivel 1');
+  assert.equal(c.body.city.marches[0].state, 'returning');
+  assert.ok((c.body.city.marches[0].loot.wood ?? 0) > 0, 'lleva botín');
+
+  const rep = await call(t, { action: 'reports' });
+  assert.equal(rep.body.reports.length, 1);
+  assert.equal(rep.body.reports[0].role, 'attacker');
+  assert.equal(rep.body.reports[0].defenderTroops.spearman > 0, true);
+
+  // El campamento saqueado está vacío hasta que se rearma.
+  const map = await call(t, { action: 'map' });
+  assert.ok(map.body.map.camps.find((x: any) => x.id === camp.id).respawnAt > 0);
+
+  advance(m.returnAt - m.arriveAt + 1000);
+  const d = await call(t, { action: 'sync' });
+  const ret = d.body.completed.find((e: any) => e.kind === 'return');
+  assert.ok(ret && ret.loot.wood > 0, 'vuelve con el botín');
+  assert.equal(d.body.city.marches.length, 0);
+  assert.ok(d.body.city.troops.cavalry > cav - 200, 'las tropas vuelven a casa');
+  assert.ok(d.body.city.troops.cavalry <= cav, 'sin duplicar tropas');
+});
+
+test('marchas: valida tropas, huecos y protección de principiante', async () => {
+  const { call } = await setup();
+  const t = `user:${randomUUID()}`;
+  const boot = await call(t, { action: 'bootstrap' });
+  const camp = boot.body.map.camps[0];
+  const go = (troops: any, target: any = { targetKind: 'camp', targetId: camp.id }) =>
+    call(t, { action: 'march', reqId: randomUUID(), ...target, troops });
+  assert.equal((await go({ spearman: 0, archer: 0, cavalry: 0 })).body.code, 'NO_TROOPS');
+  assert.equal((await go({ spearman: 0, archer: 0, cavalry: 99_999 })).body.code, 'NOT_ENOUGH_TROOPS');
+  assert.equal((await go({ spearman: 10, archer: 0, cavalry: 0 })).status, 200);
+  assert.equal((await go({ spearman: 10, archer: 0, cavalry: 0 })).status, 200);
+  assert.equal((await go({ spearman: 10, archer: 0, cavalry: 0 })).body.code, 'MARCH_SLOTS');
+  assert.equal((await go({ spearman: 1, archer: 0, cavalry: 0 }, { targetKind: 'city', targetId: t.slice(5) })).body.code, 'SELF');
+});
+
+test('ataque a otra ciudad: el defensor ve el ataque, pierde tropas y recursos una sola vez', async () => {
+  const { call, advance, repo } = await setup();
+  const att = `user:${randomUUID()}`;
+  const def = `user:${randomUUID()}`;
+  await call(att, { action: 'bootstrap' });
+  const d0 = await call(def, { action: 'bootstrap' });
+  // El defensor se queda con pocas tropas en casa.
+  const defId = def.slice(5);
+  const city = (await repo.getCityByPlayer(defId))!;
+  await repo.commitCity({ city: { ...city, troops: { spearman: 50, archer: 0, cavalry: 0 } }, expectedVersion: city.version, ledger: [], xpDelta: 0 });
+
+  const a = await call(att, {
+    action: 'march',
+    reqId: randomUUID(),
+    targetKind: 'city',
+    targetId: defId,
+    troops: { spearman: 800, archer: 500, cavalry: 200 },
+  });
+  assert.equal(a.status, 200, JSON.stringify(a.body));
+  const m = a.body.city.marches[0];
+  const seen = await call(def, { action: 'sync' });
+  assert.equal(seen.body.city.incoming.length, 1, 'el defensor ve el ataque entrante');
+  assert.equal(seen.body.city.incoming[0].arriveAt, m.arriveAt);
+
+  advance(m.arriveAt - Date.now() + 1000);
+  // Lo resuelve la petición del defensor (antes que cualquier acción suya).
+  const d1 = await call(def, { action: 'sync' });
+  const ev = d1.body.completed.find((e: any) => e.kind === 'battle');
+  assert.equal(ev.role, 'defender');
+  assert.equal(ev.win, true, 'gana el atacante');
+  assert.ok(d1.body.city.troops.spearman < 50);
+  assert.ok(d1.body.city.resources.wood < d0.body.city.resources.wood, 'pierde recursos');
+  // Una segunda petición no vuelve a resolver la batalla.
+  const d2 = await call(def, { action: 'sync' });
+  assert.equal(d2.body.completed.length, 0);
+  const a2 = await call(att, { action: 'reports' });
+  assert.equal(a2.body.reports.length, 1);
+  assert.equal(a2.body.city.marches[0].state, 'returning');
+  const lootWood = a2.body.city.marches[0].loot.wood;
+  assert.ok(lootWood > 0);
+  const dr = await call(def, { action: 'reports' });
+  assert.equal(dr.body.reports[0].role, 'defender');
+  assert.equal(dr.body.reports[0].loot.wood, lootWood, 'el informe coincide con lo robado');
+});
+
+test('protección de principiante: no se puede atacar a un castillo bajo', async () => {
+  const { call, repo } = await setup();
+  const att = `user:${randomUUID()}`;
+  const newbie = randomUUID();
+  await call(att, { action: 'bootstrap' });
+  await call(`user:${newbie}`, { action: 'bootstrap' });
+  const c = (await repo.getCityByPlayer(newbie))!;
+  const b = structuredClone(c.buildings);
+  b.castle.level = 3;
+  await repo.commitCity({ city: { ...c, buildings: b }, expectedVersion: c.version, ledger: [], xpDelta: 0 });
+  const r = await call(att, { action: 'march', reqId: randomUUID(), targetKind: 'city', targetId: newbie, troops: { spearman: 10, archer: 0, cavalry: 0 } });
+  assert.equal(r.body.code, 'PROTECTED');
+  const map = await call(att, { action: 'map' });
+  assert.equal(map.body.map.cities.find((x: any) => x.playerId === newbie).protected, true);
+});

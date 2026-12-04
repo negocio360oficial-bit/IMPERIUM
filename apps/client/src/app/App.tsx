@@ -17,7 +17,8 @@ import { ProfileCard, ResourceBar } from '../ui/hud/TopBar';
 import s from '../ui/hud/hud.module.css';
 import { AuthScreen, LoadingScreen } from './AuthScreen';
 import { PhaserCity } from './PhaserCity';
-import { MapScreen, ModuleScreen } from './Screens';
+import { ModuleScreen } from './Screens';
+import { WorldMapScreen } from '../ui/world/WorldMap';
 import a from './app.module.css';
 
 type Phase = 'checking' | 'auth' | 'game';
@@ -105,7 +106,7 @@ function Game({ onAuthError }: { onAuthError: () => void }) {
             <ConnectionBanner />
             <Toasts />
           </div>
-          {screen === 'map' && <MapScreen />}
+          {screen === 'map' && <WorldMapScreen />}
           {screen !== 'city' && screen !== 'map' && <ModuleScreen screen={screen} />}
           <PanelHost />
           {sceneReady && <Tutorial />}
