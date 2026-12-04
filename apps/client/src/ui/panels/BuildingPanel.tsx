@@ -3,6 +3,7 @@ import {
   RESOURCE_KEYS,
   RESOURCE_LABELS,
   checkUpgrade,
+  cityDefense,
   productionPerHour,
   storageCapacity,
   type BuildingType,
@@ -28,9 +29,15 @@ export function localCheck(city: CityDTO, res: Resources, type: BuildingType, vi
 function effectLine(type: BuildingType, level: number, next: number, city: CityDTO, gameSpeed: number) {
   const def = BUILDINGS[type];
   if (def.production) {
-    const cur = productionPerHour(type, level) * gameSpeed;
-    const nxt = productionPerHour(type, next) * gameSpeed;
+    const cur = productionPerHour(type, level, city.research) * gameSpeed;
+    const nxt = productionPerHour(type, next, city.research) * gameSpeed;
     return { label: `Producción de ${RESOURCE_LABELS[def.production.resource].toLowerCase()}`, cur: `${fmt(cur)}/h`, next: `${fmt(nxt)}/h` };
+  }
+  if (type === 'wall' || type === 'watchtower') {
+    const d = city.defense[type === 'wall' ? 'wall' : 'tower'];
+    const levels = { wall: city.buildings.wall.level, watchtower: city.buildings.watchtower.level, [type]: next };
+    const nd = cityDefense(levels, city.troops, city.research)[type === 'wall' ? 'wall' : 'tower'];
+    return { label: 'Defensa', cur: fmt(d), next: fmt(nd) };
   }
   if (type === 'warehouse') {
     const b = { ...city.buildings, warehouse: { ...city.buildings.warehouse, level: next } };
@@ -93,6 +100,12 @@ export function BuildingPanel({ type }: { type: BuildingType }) {
           )}
         </div>
       </div>
+
+      {(type === 'academy' || type === 'barracks') && b.level > 0 && (
+        <button className={`btn ${p.linkBtn}`} onClick={() => useGame.getState().openPanel({ kind: type === 'academy' ? 'research' : 'army' })}>
+          {type === 'academy' ? 'Abrir investigación' : 'Entrenar tropas'}
+        </button>
+      )}
 
       {c ? (
         <div className={p.section}>

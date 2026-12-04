@@ -31,8 +31,10 @@ export function useLiveResources(): Resources | null {
   const hours = Math.max(0, now - receivedAt) / 3_600_000;
   const out = { ...city.resources };
   for (const k of RESOURCE_KEYS) {
-    if (out[k] >= city.capacity) continue;
-    out[k] = Math.min(city.capacity, out[k] + city.ratesPerHour[k] * hours);
+    const rate = city.ratesPerHour[k];
+    // El ejército puede dejar la comida en negativo: baja hasta 0, nunca por debajo.
+    if (rate < 0) out[k] = Math.max(0, out[k] + rate * hours);
+    else if (out[k] < city.capacity) out[k] = Math.min(city.capacity, out[k] + rate * hours);
   }
   return out;
 }

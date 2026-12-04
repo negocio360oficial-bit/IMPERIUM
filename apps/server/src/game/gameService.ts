@@ -1,4 +1,12 @@
-import { BUILDING_TYPES, type BuildingType, type CityState, type Resources, type ServerMessage } from '@imperium/shared';
+import {
+  BUILDING_TYPES,
+  type BuildingType,
+  type CityState,
+  type Resources,
+  type ServerMessage,
+  type TechId,
+  type UnitType,
+} from '@imperium/shared';
 import type { Config } from '../config.js';
 import { logger } from '../logger.js';
 import {
@@ -9,7 +17,18 @@ import {
   type LedgerEntry,
   type PlayerRecord,
 } from '../persistence/repository.js';
-import { GameError, claimQuest, collect, completeDue, createPlayer, startUpgrade, toCityDTO, toPlayerDTO } from './rules.js';
+import {
+  GameError,
+  claimQuest,
+  collect,
+  completeDue,
+  createPlayer,
+  startResearch,
+  startTraining,
+  startUpgrade,
+  toCityDTO,
+  toPlayerDTO,
+} from './rules.js';
 
 export { GameError };
 
@@ -174,6 +193,24 @@ export class GameService {
     });
   }
 
+  research(userId: string, reqId: string, tech: TechId) {
+    return this.run(userId, reqId, async (s, now) => {
+      const r = startResearch(s.city, tech, reqId, now, { gameSpeed: this.config.gameSpeed });
+      await this.commit(s, r.city, r.ledger);
+      logger.info('investigación iniciada', { userId, tech, sec: r.timeSec });
+      return undefined;
+    });
+  }
+
+  train(userId: string, reqId: string, unit: UnitType, count: number) {
+    return this.run(userId, reqId, async (s, now) => {
+      const r = startTraining(s.city, unit, count, reqId, now, { gameSpeed: this.config.gameSpeed });
+      await this.commit(s, r.city, r.ledger);
+      logger.info('entrenamiento iniciado', { userId, unit, count, sec: r.timeSec });
+      return undefined;
+    });
+  }
+
   async sync(userId: string) {
     const s = this.requireSession(userId);
     await this.enqueue(s, () => this.completeDue(s, Date.now()));
@@ -235,16 +272,19 @@ export class GameService {
     const r = completeDue(s.city, now, { gameSpeed: this.config.gameSpeed });
     if (!r) return;
     await this.commit(s, r.city, r.ledger, r.xp);
-    for (const c of r.completed) this.emit(s.player.id, { type: 'construction.completed', ...c });
+    for (const event of r.completed) this.emit(s.player.id, { type: 'completed', event });
   }
 
   private tick() {
     const now = Date.now();
     for (const s of this.sessions.values()) {
-      const due = BUILDING_TYPES.some((t) => {
-        const c = s.city.buildings[t].construction;
-        return c !== null && c.endsAt <= now;
-      });
+      const due =
+        BUILDING_TYPES.some((t) => {
+          const c = s.city.buildings[t].construction;
+          return c !== null && c.endsAt <= now;
+        }) ||
+        (s.city.researchJob !== null && s.city.researchJob.endsAt <= now) ||
+        s.city.training.some((b) => b.endsAt <= now);
       if (due) {
         this.enqueue(s, () => this.completeDue(s, now)).catch((e) =>
           logger.error('error completando construcción', { player: s.player.id, err: String(e) }),

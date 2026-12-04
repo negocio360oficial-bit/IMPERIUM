@@ -17,8 +17,8 @@ export function ActionBar() {
   const items = [
     { label: 'Construir', Icon: HammerIcon, onClick: () => openPanel({ kind: 'build' }), dot: canBuild },
     { label: 'Mejorar', Icon: ArrowUpIcon, onClick: () => openPanel({ kind: 'upgrade' }) },
-    { label: 'Investigar', Icon: BookIcon, onClick: () => setScreen('research') },
-    { label: 'Entrenar', Icon: HelmetIcon, onClick: () => setScreen('army') },
+    { label: 'Investigar', Icon: BookIcon, onClick: () => openPanel({ kind: 'research' }) },
+    { label: 'Entrenar', Icon: HelmetIcon, onClick: () => openPanel({ kind: 'army' }) },
     { label: 'Alianza', Icon: BannerIcon, onClick: () => setScreen('alliance') },
     { label: 'Eventos', Icon: TrophyIcon, onClick: () => openPanel({ kind: 'events' }) },
   ];

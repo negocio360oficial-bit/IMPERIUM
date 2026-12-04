@@ -49,6 +49,8 @@ export function ProfileCard() {
   );
 }
 
+const signed = (n: number) => (n < 0 ? `−${fmt(-n)}` : `+${fmt(n)}`);
+
 export function ResourceBar() {
   const res = useLiveResources();
   const city = useGame((st) => st.city);
@@ -69,7 +71,7 @@ export function ResourceBar() {
               key={k}
               className={`${s.res} ${full ? s.full : ''}`}
               onClick={() => openPanel({ kind: 'resource', key: k })}
-              title={`${RESOURCE_LABELS[k]}: ${fmt(res[k])} · +${fmt(city.ratesPerHour[k])}/h automático · +${fmt(city.harvestPerHour[k])}/h al recolectar${full ? ' · Almacén lleno' : ''}`}
+              title={`${RESOURCE_LABELS[k]}: ${fmt(res[k])} · ${signed(city.ratesPerHour[k])}/h automático${k === 'food' && city.upkeepPerHour > 0 ? ` (ejército −${fmt(city.upkeepPerHour)}/h)` : ''} · +${fmt(city.harvestPerHour[k])}/h al recolectar${full ? ' · Almacén lleno' : ''}`}
             >
               <Icon size={30} />
               <span className={s.resValue}>{fmt(res[k])}</span>

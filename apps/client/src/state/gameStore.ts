@@ -38,6 +38,8 @@ export type Panel =
   | { kind: 'resource'; key: ResourceKey | 'gems' }
   | { kind: 'profile' }
   | { kind: 'quests' }
+  | { kind: 'research' }
+  | { kind: 'army' }
   | null;
 
 export interface Notice {

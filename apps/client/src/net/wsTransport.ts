@@ -1,15 +1,16 @@
 import {
-  BUILDINGS,
   PROTOCOL_VERSION,
   type BuildingType,
+  type TechId,
+  type UnitType,
   type ClientMessage,
   type ServerMessage,
 } from '@imperium/shared';
-import { audio } from '../audio/audio';
 import { getAccessToken } from '../auth/session';
 import { config } from '../config';
 import { useGame } from '../state/gameStore';
 
+import { notifyCompleted } from './completed';
 import type { GameTransport, Result } from './transport';
 
 /**
@@ -117,9 +118,8 @@ export class WsTransport implements GameTransport {
       case 'chat':
         store.addChat(msg.message);
         break;
-      case 'construction.completed':
-        store.notify(`${BUILDINGS[msg.building].name} ha alcanzado el nivel ${msg.level}.`, 'success');
-        audio.play('complete');
+      case 'completed':
+        notifyCompleted([msg.event]);
         break;
       case 'result': {
         const p = this.pending.get(msg.reqId);
@@ -179,6 +179,14 @@ export class WsTransport implements GameTransport {
 
   claimQuest(questId: string): Promise<Result> {
     return this.request((reqId) => ({ type: 'quest.claim', reqId, questId }));
+  }
+
+  research(tech: TechId): Promise<Result> {
+    return this.request((reqId) => ({ type: 'city.research', reqId, tech }));
+  }
+
+  train(unit: UnitType, count: number): Promise<Result> {
+    return this.request((reqId) => ({ type: 'city.train', reqId, unit, count }));
   }
 
   sendChat(channel: 'world' | 'alliance', text: string): Promise<Result> {

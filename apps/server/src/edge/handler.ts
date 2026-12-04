@@ -28,6 +28,8 @@ import {
   toEventDTO,
   toKingdomDTO,
   toPlayerDTO,
+  startResearch,
+  startTraining,
 } from '../game/rules.js';
 import { WORLD_NAME } from '../world/worldData.js';
 
@@ -207,6 +209,16 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
           const v = await repo.commitCity({ city: r.city, expectedVersion: working.version, ledger: r.ledger, xpDelta: 0 });
           city = { ...r.city, version: v };
           gained = r.gained;
+        }
+        if (body.action === 'research' && !(await repo.hasRequest(player.id, body.reqId))) {
+          const r = startResearch(working, body.tech, body.reqId, t, opts);
+          const v = await repo.commitCity({ city: r.city, expectedVersion: working.version, ledger: r.ledger, xpDelta: 0 });
+          city = { ...r.city, version: v };
+        }
+        if (body.action === 'train' && !(await repo.hasRequest(player.id, body.reqId))) {
+          const r = startTraining(working, body.unit, body.count, body.reqId, t, opts);
+          const v = await repo.commitCity({ city: r.city, expectedVersion: working.version, ledger: r.ledger, xpDelta: 0 });
+          city = { ...r.city, version: v };
         }
         if (body.action === 'claimQuest' && !(await repo.hasRequest(player.id, body.reqId))) {
           const r = claimQuest(working, player.questsClaimed, body.questId, body.reqId, t, opts);
