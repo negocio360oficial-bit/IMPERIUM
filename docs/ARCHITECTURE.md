@@ -33,8 +33,12 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 
 - Los recursos se guardan como valor + marca de tiempo (`resources_at`). En cada acción el servidor *liquida* la producción transcurrida (`settleResources`), con el tope de almacén.
 - Producción en dos partes: el castillo aporta una renta pequeña que entra sola (`passiveRates`); la granja, el aserradero, la cantera, la mina y el ayuntamiento acumulan en el propio edificio (`collected_at` + `banked` en `city_buildings`) hasta 4 horas de producción y hay que **recolectar** con un clic. El servidor calcula lo acumulado (`pendingHarvest`), lo limita por almacén (lo que no cabe se queda en el edificio) y lo registra en el ledger con motivo `collect`. Antes de subir de nivel se guarda lo acumulado al ritmo antiguo (`bankHarvest`), así no se puede cobrar retroactivamente al ritmo nuevo.
-- Misiones de inicio (`packages/shared/src/quests.ts`): 10 objetivos en orden. El servidor comprueba que el edificio tiene el nivel pedido y entrega la recompensa (recursos, XP y gemas). El id se añade a `players.quests_claimed` dentro de la misma transacción que la recompensa; si ya estaba, la función SQL aborta todo (sin recompensas duplicadas aunque lleguen dos peticiones a la vez).
+- Misiones de inicio (`packages/shared/src/quests.ts`): 14 objetivos en orden (niveles de edificio, 10 lanceros, una investigación). El servidor comprueba el objetivo (`questProgress`) y entrega la recompensa (recursos, XP y gemas). El id se añade a `players.quests_claimed` dentro de la misma transacción que la recompensa; si ya estaba, la función SQL aborta todo (sin recompensas duplicadas aunque lleguen dos peticiones a la vez).
 - Las obras guardan `started_at` y `ends_at`. `completeDue` las cierra cuando vencen, en cualquier petición, aunque el jugador estuviera desconectado.
+- **Investigación** (`packages/shared/src/research.ts`): 11 tecnologías con 10 niveles, sin superar el nivel de la Academia; una a la vez (`cities.research_job`). Efectos: +6 %/nivel de producción recolectable (5 tecnologías), −3 %/nivel de tiempo de obra (Arquitectura), −4 % de tiempo de entrenamiento, +4 % de ataque y de defensa de tropas, +6 % de defensa de muralla y torre, −4 % de consumo de comida. Al completar una tecnología de producción se guarda lo acumulado al ritmo antiguo, igual que al subir un edificio.
+- **Ejército** (`packages/shared/src/military.ts`): lanceros, arqueros (Cuartel 3) y caballeros (Cuartel 5 + Herrería 1). Tandas de hasta 20 + 10·nivel del Cuartel, cola de 2 tandas que se ejecutan una tras otra (`cities.training`). Cada tropa consume comida por hora: se resta de la renta del castillo y, si queda en negativo, la comida baja hasta 0 sin pasar de ahí. Todavía no hay deserción por hambre.
+- **Defensa** (`cityDefense`): muralla 250·N^1,25 y torre 180·N^1,2 (con Fortificación) más la defensa de las tropas en casa (con Armaduras). Es un valor calculado por el servidor; el combate que lo usará llega en la Fase 3.
+- `completeDue` cierra en orden cronológico obras, investigación y tandas vencidas, liquidando recursos en cada instante (la comida consumida depende de cuántas tropas había en cada momento).
 - El cliente interpola los números en pantalla solo como efecto visual. El valor real siempre lo da el servidor.
 
 ## Seguridad
@@ -45,7 +49,7 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 | Claves privadas expuestas | El cliente usa solo la clave **publicable**. La `service_role` vive en los secretos de la Edge Function. El workflow de Pages solo inyecta variables públicas. |
 | Duplicar recompensas o acciones (doble clic, reintentos) | Cada acción lleva un `reqId` (UUID). `resource_ledger` tiene `unique(player_id, request_id)` y el servidor comprueba `hasRequest` antes de aplicar. Un reintento devuelve el estado actual sin volver a cobrar. |
 | Carreras entre peticiones simultáneas | Concurrencia optimista: `cities.version`. Si cambió, se reintenta con el estado nuevo. |
-| Tiempos de obra manipulados | El tiempo se calcula en el servidor (`buildTimeSec`). El cliente no envía duraciones ni niveles. |
+| Tiempos de obra manipulados | El tiempo se calcula en el servidor (`buildTimeSec`, `researchTimeSec`, `trainTimeSec`). El cliente no envía duraciones ni niveles; para entrenar solo envía tipo y cantidad (1–1000, validada además contra el límite del Cuartel). |
 | Requisitos o colas saltados | `checkUpgrade` se valida en el servidor: requisitos, nivel máximo, cuadrillas y recursos. |
 | Auditoría | `resource_ledger` registra cada cambio con su delta y el saldo resultante. |
 | Entradas maliciosas | Zod en cada petición, límite de 4 KB por cuerpo, nombres validados, chat sin caracteres de control ni bidi, límite de 5 mensajes cada 15 s, React escapa el HTML. |
@@ -53,7 +57,7 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 
 ## Base de datos (`supabase/migrations`)
 
-`kingdoms`, `alliances`, `players` (enlazado con `auth.users`), `cities` (con `version`), `city_buildings`, `resource_ledger`, `game_events`, `chat_messages` (publicada en Realtime).
+`kingdoms`, `alliances`, `players` (enlazado con `auth.users`), `cities` (con `version`; investigación, tropas y cola de entrenamiento en columnas jsonb escritas solo por `imperium_commit_city` vía `p_military`), `city_buildings`, `resource_ledger`, `game_events`, `chat_messages` (publicada en Realtime).
 
 ## Cliente
 
@@ -62,6 +66,7 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 - `tools/sprites/`: generador reproducible. `cd tools/sprites && npm install && npm run build` descarga el pack, renderiza cada composición con three.js en Chromium sin pantalla (misma proyección 2:1 que la escena) y escribe los WebP y `game/art/sprites.json` (anclas). Edita `sprites.config.mjs` para cambiar escalas, piezas o el color del reino.
 - `game/art/props.ts`, `labels.ts`: habitantes, efectos y rótulos dibujados con Canvas 2D.
 - `ui/hud/*`: perfil, recursos, menú lateral, eventos, barra de acciones, chat y minimapa.
+- `ui/panels/MilitaryPanels.tsx`: Academia (tecnologías, costes, requisitos, progreso) y Cuartel (entrenar con cantidad, cola, consumo, desglose de defensa). Se abren desde el menú lateral, la barra inferior y la ficha del edificio.
 - `ui/panels/*`: ficha del edificio con mejora real, listas Construir y Mejorar, eventos, ajustes, notificaciones y detalle de recursos.
 - `game/city/effects.ts`: burbujas de recolección (aparecen al 5 % de la capacidad, doradas cuando están llenas), texto flotante y partículas al recolectar, ciclo de día y noche (12 minutos, solo visual, desactivable en Ajustes) con luces en torres y casas.
 - `audio/audio.ts`: efectos y música ambiental generados con Web Audio (sin archivos de terceros). Se activan tras el primer clic y se configuran en Ajustes.
@@ -70,19 +75,19 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 
 ## Qué funciona y qué es demostración
 
-**Real (validado en el servidor y persistido):** registro e inicio de sesión con usuario y contraseña, creación del reino, producción y almacén, recolección de producción, misiones de inicio con recompensa única, cambio de contraseña, construcción y mejora de los 13 edificios con requisitos, costes, tiempos y cola de obra (2 cuadrillas con VIP 3 o más), XP y nivel del señor, poder, chat de mundo en tiempo real, mapa político con los reinos reales.
+**Real (validado en el servidor y persistido):** registro e inicio de sesión con usuario y contraseña, creación del reino, producción y almacén, recolección de producción, misiones de inicio con recompensa única, investigación en la Academia, entrenamiento de tropas con consumo de comida, defensa de la ciudad (como valor), cambio de contraseña, construcción y mejora de los 13 edificios con requisitos, costes, tiempos y cola de obra (2 cuadrillas con VIP 3 o más), XP y nivel del señor, poder, chat de mundo en tiempo real, mapa político con los reinos reales.
 
 **Demostración o informativo:**
 - Perfil inicial: por defecto `fresh` (castillo nivel 1, 2.500 de cada recurso y 200 gemas). Con `STARTER_PROFILE=demo` se crea una ciudad desarrollada para enseñarla.
 - Gemas: se ganan con misiones, pero aún no tienen uso.
 - Eventos: los publica el servidor y se marcan como vista previa, sin recompensas.
 - Chat de alianza: funciona si el jugador pertenece a una alianza, pero todavía no se pueden crear alianzas.
-- Módulos Alianza, Comercio, Misiones, Investigación, Ejército, Inventario, Tienda y Mensajes: pantallas "en desarrollo" con la hoja de ruta. No muestran datos falsos.
+- Defensa y ataque: se calculan y se muestran, pero aún no hay combate.
+- Módulos Alianza, Comercio, Inventario, Tienda y Mensajes: pantallas "en desarrollo" con la hoja de ruta. No muestran datos falsos.
 
 ## Próximas etapas
 
-1. Alianzas: crear, unirse, rangos y ayuda mutua.
-2. Ejército: entrenamiento en el Cuartel y Torre defensiva.
-3. Mapa del mundo por casillas, con marchas y combate resuelto en el servidor (Node con ticks o Edge Function con colas).
-4. Investigación en la Academia y comercio en el Mercado.
-6. Mensajería privada e informes.
+1. Fase 3: mapa del mundo por casillas, marchas y combate resuelto en el servidor (usa ataque, defensa e investigaciones de la Fase 2), informes de batalla.
+2. Alianzas: crear, unirse, rangos y ayuda mutua.
+3. Comercio en el Mercado.
+4. Mensajería privada.
