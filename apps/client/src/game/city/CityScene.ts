@@ -669,7 +669,7 @@ export class CityScene extends Phaser.Scene {
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
       const p1 = this.input.pointer1;
       const p2 = this.input.pointer2;
-      if (p1.isDown && p2.isDown) {
+      if (p1?.isDown && p2?.isDown) {
         const dist = Phaser.Math.Distance.Between(p1.x, p1.y, p2.x, p2.y);
         if (!this.pinch) this.pinch = { dist, zoom: cam.zoom };
         else this.setZoom(this.pinch.zoom * (dist / this.pinch.dist), (p1.x + p2.x) / 2, (p1.y + p2.y) / 2);

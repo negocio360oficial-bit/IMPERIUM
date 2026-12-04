@@ -64,6 +64,7 @@ export function PlaceViewer({ placeRef }: { placeRef: PlaceRef }) {
       backgroundColor: inCity ? '#6a9a43' : '#3d5f2a',
       scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH, width: VIEW_W, height: VIEW_H },
       render: { antialias: true },
+      input: { activePointers: 3 },
       banner: false,
     });
     const offs: (() => void)[] = [];

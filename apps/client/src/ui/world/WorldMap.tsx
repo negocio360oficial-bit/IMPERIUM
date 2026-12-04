@@ -46,6 +46,7 @@ function WorldStage({ onPick }: { onPick: (p: WorldPick) => void }) {
       scale: { mode: Phaser.Scale.RESIZE, width: '100%', height: '100%' },
       render: { antialias: true, powerPreference: 'high-performance' },
       fps: { target: 60 },
+      input: { activePointers: 3 },
       banner: false,
     });
     game.scene.add('world', WorldScene, true, { map: st.map, world: st.world, clockOffset: st.clockOffset });
