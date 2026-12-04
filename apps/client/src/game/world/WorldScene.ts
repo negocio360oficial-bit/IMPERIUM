@@ -536,7 +536,7 @@ export class WorldScene extends Phaser.Scene {
   /** Tramo actual de la marcha en coordenadas del mundo. */
   private leg(m: WorldMarchDTO) {
     const back = m.state === 'returning';
-    const t0 = back ? m.arriveAt : m.departAt;
+    const t0 = back ? Math.max(m.departAt, m.arriveAt) : m.departAt;
     const t1 = back ? m.returnAt : m.arriveAt;
     const [ax, ay] = back ? tileToWorld(m.targetX, m.targetY) : tileToWorld(m.originX, m.originY);
     const [bx, by] = back ? tileToWorld(m.originX, m.originY) : tileToWorld(m.targetX, m.targetY);

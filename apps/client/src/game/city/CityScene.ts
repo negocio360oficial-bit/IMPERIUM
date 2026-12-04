@@ -74,7 +74,22 @@ const SMOKE: Partial<Record<BuildingType, [number, number]>> = {
   town_hall: [0.54, 0.04],
 };
 
+/**
+ * Modo asedio: la MISMA ciudad (mismo plano y el aspecto real de cada
+ * edificio) como escenario de una batalla en el visor. Sin interacción ni
+ * conexión con el HUD de la ciudad propia.
+ */
+export interface SiegeInit {
+  look: Record<BuildingType, 0 | 1 | 2 | 3>;
+  onReady: (scene: CityScene) => void;
+}
+
+const TIER_LEVEL = [0, 1, 10, 20] as const;
+
 export class CityScene extends Phaser.Scene {
+  /** Puerta principal (la que da al camino y al puente). */
+  mainGate: Phaser.GameObjects.Image | null = null;
+  private siege: SiegeInit | null = null;
   private entities = new Map<BuildingType, BuildingEntity>();
   private walkers: Walker[] = [];
   private clockOffset = 0;
@@ -99,16 +114,31 @@ export class CityScene extends Phaser.Scene {
     super('city');
   }
 
+  init(data?: { siege?: SiegeInit }) {
+    this.siege = data?.siege ?? null;
+  }
+
+  get siegeMode() {
+    return this.siege !== null;
+  }
+
+  /** Centro (rejilla) y nivel visual de cada edificio construido. */
+  buildingSpots(): { type: BuildingType; gx: number; gy: number; tier: number }[] {
+    return [...this.entities.values()]
+      .filter((e) => e.type !== 'wall' && e.tier > 0)
+      .map((e) => ({ type: e.type, gx: e.plot.x + e.plot.w / 2, gy: e.plot.y + e.plot.d / 2, tier: e.tier }));
+  }
+
   preload() {
     for (const name of Object.keys(SPRITES)) this.load.image(`s:${name}`, spriteUrl(name));
     const icons = (this.registry.get('resourceIcons') ?? {}) as Record<string, string>;
     for (const [k, url] of Object.entries(icons)) this.load.image(`ico:${k}`, url);
-    this.load.on('progress', (v: number) => fromScene.emit('progress', Math.round(v * 8)));
+    if (!this.siege) this.load.on('progress', (v: number) => fromScene.emit('progress', Math.round(v * 8)));
   }
 
   create() {
     this.cameras.main.setBackgroundColor('#6a9a43');
-    this.unsub.push(
+    if (!this.siege) this.unsub.push(
       toScene.on('city', ({ city, clockOffset, gameSpeed }) => {
         this.clockOffset = clockOffset;
         this.gameSpeed = gameSpeed;
@@ -159,12 +189,17 @@ export class CityScene extends Phaser.Scene {
       const step = steps[i++];
       if (!step) {
         this.built = true;
+        if (this.siege) {
+          this.applyLook(this.siege.look);
+          this.siege.onReady(this);
+          return;
+        }
         if (this.pendingCity) this.applyCity(this.pendingCity);
         fromScene.emit('ready', undefined);
         return;
       }
       step[1]();
-      fromScene.emit('progress', step[0]);
+      if (!this.siege) fromScene.emit('progress', step[0]);
       this.time.delayedCall(16, next);
     };
     next();
@@ -232,7 +267,10 @@ export class CityScene extends Phaser.Scene {
       const ys = gap ? 'wall_y3' : 'wall_y';
       parts.push(this.addSprite(xs, a, WALL_MIN, a + len + WALL_MIN + 0.6));
       parts.push(this.addSprite(ys, WALL_MIN, a, WALL_MIN + a + len + 0.6));
-      parts.push(gap ? this.addSprite('gate_x', a, WALL_MAX, a + len + WALL_MAX + 0.7) : this.addSprite(xs, a, WALL_MAX, a + len + WALL_MAX + 0.6));
+      if (gap) {
+        this.mainGate = this.addSprite('gate_x', a, WALL_MAX, a + len + WALL_MAX + 0.7);
+        parts.push(this.mainGate);
+      } else parts.push(this.addSprite(xs, a, WALL_MAX, a + len + WALL_MAX + 0.6));
       parts.push(gap ? this.addSprite('gate_y', WALL_MAX, a, WALL_MAX + a + len + 0.7) : this.addSprite(ys, WALL_MAX, a, WALL_MAX + a + len + 0.6));
     }
     const corner = (t: number) => t === WALL_MIN || t === WALL_MAX;
@@ -311,8 +349,11 @@ export class CityScene extends Phaser.Scene {
     const label = this.add.container(0, 0, [plate, badge, name, levelText, progress]);
     label.setDepth(10_000);
     label.setSize(PLATE_W, PLATE_H);
-    label.setInteractive({ useHandCursor: true });
-    label.on('pointerup', () => this.trySelect(type));
+    if (this.siege) label.setVisible(false);
+    else {
+      label.setInteractive({ useHandCursor: true });
+      label.on('pointerup', () => this.trySelect(type));
+    }
 
     const ent: BuildingEntity = {
       type,
@@ -337,6 +378,7 @@ export class CityScene extends Phaser.Scene {
   }
 
   private makeSelectable(img: Phaser.GameObjects.Image, type: BuildingType) {
+    if (this.siege) return;
     img.setInteractive({ pixelPerfect: true, alphaTolerance: 40, useHandCursor: true });
     img.on('pointerover', () => this.hover(type, true));
     img.on('pointerout', () => this.hover(type, false));
@@ -415,6 +457,14 @@ export class CityScene extends Phaser.Scene {
     } else if (!constructing && ent.scaffold) {
       ent.scaffold.destroy();
       ent.scaffold = null;
+    }
+  }
+
+  /** Modo asedio: aplica solo el aspecto (sin niveles exactos ni obras). */
+  private applyLook(look: Record<BuildingType, 0 | 1 | 2 | 3>) {
+    for (const type of BUILDING_TYPES) {
+      const ent = this.entities.get(type);
+      if (ent) this.renderEntity(ent, TIER_LEVEL[look[type] ?? 0], false);
     }
   }
 
@@ -527,6 +577,8 @@ export class CityScene extends Phaser.Scene {
   }
 
   private buildLife() {
+    // Durante un asedio la gente se ha refugiado: no hay paseantes.
+    if (this.siege) return;
     const r = rng(77);
     const kinds: PersonKind[] = ['peasant', 'peasant', 'peasant', 'merchant', 'soldierRed', 'noble', 'soldierBlue'];
     for (let i = 0; i < 24; i++) {
@@ -589,7 +641,7 @@ export class CityScene extends Phaser.Scene {
   private setupCamera() {
     // Luces nocturnas: edificios, torres y casas.
     this.dayNight = new DayNight(this);
-    this.dayNight.setEnabled(this.dayNightOn);
+    this.dayNight.setEnabled(this.dayNightOn && !this.siege);
     for (const ent of this.entities.values()) {
       const [lx, ly] = toWorld(ent.plot.x + ent.plot.w / 2, ent.plot.y + ent.plot.d / 2);
       this.dayNight.addLight(lx, ly - 30, Math.min(2.6, 0.6 + ent.plot.w * 0.35));
@@ -599,8 +651,15 @@ export class CityScene extends Phaser.Scene {
     cam.setBounds(VIEW.minX, VIEW.minY, VIEW.maxX - VIEW.minX, VIEW.maxY - VIEW.minY);
     const fit = Math.max(0.38, Math.min(0.75, this.scale.width / 3000));
     cam.setZoom(fit);
-    const [cx, cy] = toWorld(25, 23);
-    cam.centerOn(cx, cy - 60);
+    if (this.siege) {
+      // Asedio: la puerta principal, el puente y el campo de fuera.
+      cam.setZoom(Math.max(0.5, Math.min(0.95, this.scale.width / 1450)));
+      const [gx, gy] = toWorld(24, 35.6);
+      cam.centerOn(gx, gy);
+    } else {
+      const [cx, cy] = toWorld(25, 23);
+      cam.centerOn(cx, cy - 60);
+    }
     this.onZoomChanged();
 
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
@@ -674,11 +733,13 @@ export class CityScene extends Phaser.Scene {
 
   /** Burbuja de recolección justo encima del rótulo (sigue su escala). */
   private placeBubble(ent: { type: BuildingType; label: Phaser.GameObjects.Container }) {
+    if (this.siege) return;
     const s = ent.label.scaleX;
     this.bubbles.place(ent.type, ent.label.x, ent.label.y - PLATE_H * 0.5 * s, s);
   }
 
   private emitView() {
+    if (this.siege) return;
     const v = this.cameras.main.worldView;
     fromScene.emit('view', { x: v.x, y: v.y, w: v.width, h: v.height });
   }
@@ -695,7 +756,7 @@ export class CityScene extends Phaser.Scene {
   override update(_time: number, dt: number) {
     if (!this.built) return;
     const serverNow = Date.now() + this.clockOffset;
-    this.bubbles.update(this.city, serverNow, this.gameSpeed, dt);
+    if (!this.siege) this.bubbles.update(this.city, serverNow, this.gameSpeed, dt);
     this.dayNight?.update(serverNow, dt);
     // Polvo de obra en los edificios en construcción
     this.dustClock += dt;

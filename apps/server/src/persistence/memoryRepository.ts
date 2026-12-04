@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CityState } from '@imperium/shared';
 import {
   DuplicateRequestError,
+  InsufficientGemsError,
   NameTakenError,
   VersionConflictError,
   type AllianceRecord,
@@ -68,6 +69,7 @@ export class MemoryRepository implements GameRepository {
     if (!current || current.version !== expectedVersion) throw new VersionConflictError();
     const owner = this.players.get(city.playerId);
     if (questId && owner?.questsClaimed.includes(questId)) throw new DuplicateRequestError();
+    if (owner && owner.gems + (gemsDelta ?? 0) < 0) throw new InsufficientGemsError();
     for (const l of ledger) {
       if (l.requestId && this.requestIds.has(`${city.playerId}:${l.requestId}`)) throw new DuplicateRequestError();
     }
@@ -75,13 +77,21 @@ export class MemoryRepository implements GameRepository {
     const tr = effects?.marchTransition;
     const trs = [...(tr ? [tr] : []), ...(effects?.extraTransitions ?? [])];
     for (const t of trs) if (this.marches.get(t.id)?.state !== t.from) throw new VersionConflictError();
+    if (new Set(trs.map((t) => t.id)).size !== trs.length) throw new VersionConflictError();
     const cd = effects?.campDefeat;
     if (cd) {
       const camp = this.camps.get(cd.id);
       if (!camp || (camp.defeatedUntil !== null && camp.defeatedUntil > cd.at)) throw new VersionConflictError();
     }
     if (effects?.marchInsert) this.marches.set(effects.marchInsert.id, structuredClone(effects.marchInsert));
-    for (const t of trs) this.marches.set(t.id, { ...this.marches.get(t.id)!, state: t.to, troops: { ...t.troops }, loot: { ...t.loot } });
+    for (const t of trs) {
+      const m = this.marches.get(t.id)!;
+      this.marches.set(t.id, { ...m, state: t.to, troops: { ...t.troops }, loot: { ...t.loot }, returnAt: t.returnAt ?? m.returnAt, departAt: t.departAt ?? m.departAt, arriveAt: t.arriveAt ?? m.arriveAt });
+    }
+    for (const g of effects?.xpGrants ?? []) {
+      const p = this.players.get(g.playerId);
+      if (p) p.xp += g.xp;
+    }
     if (cd) this.camps.get(cd.id)!.defeatedUntil = cd.until;
     for (const r of effects?.reports ?? []) this.reports.push(structuredClone(r));
     for (const l of ledger) if (l.requestId) this.requestIds.add(`${city.playerId}:${l.requestId}`);
@@ -175,6 +185,7 @@ export class MemoryRepository implements GameRepository {
       name: p.name,
       kingdomId: p.kingdomId,
       castleLevel: this.cities.get(p.id)?.buildings.castle.level ?? 0,
+      levels: Object.fromEntries(Object.values(this.cities.get(p.id)?.buildings ?? {}).map((b) => [b.type, b.level])),
     }));
   }
 
@@ -187,6 +198,13 @@ export class MemoryRepository implements GameRepository {
     return [...this.marches.values()]
       .filter((m) => m.state !== 'done')
       .slice(0, limit)
+      .map((m) => structuredClone(m));
+  }
+
+  async listTargetMarches(kind: 'camp' | 'city', targetId: string) {
+    return [...this.marches.values()]
+      .filter((m) => m.targetKind === kind && m.targetId === targetId && m.state === 'outbound')
+      .sort((a, b) => a.arriveAt - b.arriveAt)
       .map((m) => structuredClone(m));
   }
 
@@ -209,7 +227,7 @@ export class MemoryRepository implements GameRepository {
 
   async listReports(playerId: string, limit: number) {
     return this.reports
-      .filter((r) => r.attackerId === playerId || r.defenderId === playerId)
+      .filter((r) => r.attackerId === playerId || r.defenderId === playerId || r.participants.includes(playerId))
       .slice(-limit)
       .reverse()
       .map((r) => structuredClone(r));

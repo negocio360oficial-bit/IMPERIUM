@@ -35,7 +35,7 @@ export function PanelHost() {
     case 'army':
       return <ArmyPanel />;
     case 'attack':
-      return <AttackPanel key={panel.targetId} targetKind={panel.targetKind} targetId={panel.targetId} />;
+      return <AttackPanel key={panel.targetId + (panel.mission ?? '')} targetKind={panel.targetKind} targetId={panel.targetId} mission={panel.mission ?? 'attack'} />;
     case 'reports':
       return <ReportsPanel />;
     case 'place':

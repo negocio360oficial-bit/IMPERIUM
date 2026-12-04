@@ -8,6 +8,8 @@ import {
   campLoot,
   tileDistance,
   type MapDTO,
+  type MapSiegeDTO,
+  type MarchMission,
   type WorldMarchDTO,
 } from '@imperium/shared';
 import { fromWorld, toWorld, type WorldPick } from '../../game/bridge';
@@ -18,7 +20,7 @@ import { MENU } from '../hud/SideMenu';
 import { fmt, fmtDuration } from '../format';
 import { useServerNow } from '../hooks';
 import { CloseIcon, ScrollIcon, SwordIcon } from '../icons';
-import { MarchList } from './MarchList';
+import { MarchList, siegeText } from './MarchList';
 import w from './world.module.css';
 
 function ownTile(map: MapDTO) {
@@ -173,7 +175,16 @@ function mixText(m: WorldMarchDTO) {
 
 function TargetCard({ selected, map, now }: { selected: WorldPick; map: MapDTO; now: number }) {
   const home = ownTile(map);
-  const attack = (kind: 'camp' | 'city' | 'march', id: string) => useGame.getState().openPanel({ kind: 'attack', targetKind: kind, targetId: id });
+  const attack = (kind: 'camp' | 'city' | 'march', id: string, mission: MarchMission = 'attack') =>
+    useGame.getState().openPanel({ kind: 'attack', targetKind: kind, targetId: id, mission });
+  const siegeAt = (kind: 'camp' | 'city', id: string) => map.sieges?.find((s) => s.targetKind === kind && s.targetId === id);
+  const siegeLine = (s: MapSiegeDTO | undefined) =>
+    s ? (
+      <p className={w.alert}>
+        ⚔ Batalla en curso: {s.armies.filter((a) => a.side === 'attack').length} ejército(s) atacando, {siegeText(s).toLowerCase()}. Si envías
+        tropas ahora, se unirán en la ronda en que lleguen.
+      </p>
+    ) : null;
   const incomingTo = (kind: 'camp' | 'city' | 'march', id: string) => map.marches.filter((m) => m.state === 'outbound' && m.targetKind === kind && m.targetId === id);
 
   if (!selected) {
@@ -203,7 +214,8 @@ function TargetCard({ selected, map, now }: { selected: WorldPick; map: MapDTO; 
           <span>Distancia <b>{tileDistance(home, c).toFixed(1)}</b></span>
           <span>Defensa <b>{fmt(campDefense(c.level))}</b></span>
         </div>
-        {coming.length > 0 && <p className={w.alert}>⚔ {coming.length === 1 ? 'Un ejército va' : `${coming.length} ejércitos van`} hacia aquí.</p>}
+        {siegeLine(siegeAt('camp', c.id)) ??
+          (coming.length > 0 && <p className={w.alert}>⚔ {coming.length === 1 ? 'Un ejército va' : `${coming.length} ejércitos van`} hacia aquí.</p>)}
         {looted ? (
           <p className={w.dim}>Saqueado. Vuelve a estar ocupado en {fmtDuration(c.respawnAt! - now)}; si llegas antes, no habrá botín.</p>
         ) : (
@@ -211,7 +223,7 @@ function TargetCard({ selected, map, now }: { selected: WorldPick; map: MapDTO; 
         )}
         <div className={w.actions}>
           <button className="btn btn-secondary" onClick={() => enter(selected)}>
-            {coming.some((m) => m.arriveAt <= now + 60_000) ? '⚔ Ver en vivo' : 'Entrar'}
+            {coming.some((m) => m.mission === 'attack' && m.arriveAt <= now + 60_000) ? '⚔ Ver en vivo' : 'Entrar'}
           </button>
           <button className="btn btn-green" onClick={() => attack('camp', c.id)}>
             <SwordIcon size={18} /> Atacar
@@ -236,7 +248,8 @@ function TargetCard({ selected, map, now }: { selected: WorldPick; map: MapDTO; 
           <span>Poder del reino <b>{fmt(c.power)}</b></span>
         </div>
         {burning && <p className={w.alert}>🔥 Saqueada hace poco: arde todavía.</p>}
-        {coming.length > 0 && <p className={w.alert}>⚔ {coming.length === 1 ? 'Un ejército va' : `${coming.length} ejércitos van`} hacia aquí.</p>}
+        {siegeLine(siegeAt('city', c.playerId)) ??
+          (coming.length > 0 && <p className={w.alert}>⚔ {coming.length === 1 ? 'Un ejército va' : `${coming.length} ejércitos van`} hacia aquí.</p>)}
         {c.isOwn ? (
           <p className={w.dim}>Desde aquí salen tus marchas.</p>
         ) : c.protected ? (
@@ -246,11 +259,16 @@ function TargetCard({ selected, map, now }: { selected: WorldPick; map: MapDTO; 
         )}
         <div className={w.actions}>
           <button className="btn btn-secondary" onClick={() => enter(selected)}>
-            {coming.some((m) => m.arriveAt <= now + 60_000) ? '⚔ Ver en vivo' : 'Entrar'}
+            {coming.some((m) => m.mission === 'attack' && m.arriveAt <= now + 60_000) ? '⚔ Ver en vivo' : 'Entrar'}
           </button>
           {!c.isOwn && !c.protected && (
             <button className="btn btn-green" onClick={() => attack('city', c.playerId)}>
               <SwordIcon size={18} /> Atacar
+            </button>
+          )}
+          {!c.isOwn && (
+            <button className="btn btn-secondary" onClick={() => attack('city', c.playerId, 'support')}>
+              🛡 Reforzar
             </button>
           )}
         </div>

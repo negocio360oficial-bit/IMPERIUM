@@ -2,6 +2,8 @@ import Phaser from 'phaser';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { totalTroops } from '@imperium/shared';
 import { BattleScene, VIEW_H, VIEW_W, toBattle } from '../../game/battle/BattleScene';
+import { CityScene } from '../../game/city/CityScene';
+import { SiegeBattle } from '../../game/city/siegeBattle';
 import { buildPlace, type PlaceArmy, type PlaceModel, type PlaceRef } from '../../game/battle/place';
 import { gameClient } from '../../net/gameClient';
 import { useGame } from '../../state/gameStore';
@@ -9,7 +11,7 @@ import { fmt, fmtDuration } from '../format';
 import { useServerNow } from '../hooks';
 import { SwordIcon } from '../icons';
 import { Modal } from '../panels/Modal';
-import { troopsText } from './MarchList';
+import { SpeedupButtons, troopsText } from './MarchList';
 import p from '../panels/panels.module.css';
 import w from './world.module.css';
 
@@ -45,21 +47,52 @@ export function PlaceViewer({ placeRef }: { placeRef: PlaceRef }) {
     void gameClient.loadReports();
   }, [warSeq]);
 
-  // Juego Phaser propio del visor.
+  // Juego Phaser propio del visor. Una ciudad se ve por dentro (su castillo
+  // real, en modo asedio); un campamento o el campo abierto, en la escena de batalla.
   const host = useRef<HTMLDivElement>(null);
   const first = useRef(model);
+  const latest = useRef(model);
+  latest.current = model;
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
-    if (!host.current || !first.current) return;
+    const m0 = first.current;
+    if (!host.current || !m0) return;
+    const inCity = m0.kind === 'city' && !!m0.look;
     const game = new Phaser.Game({
       type: Phaser.AUTO,
       parent: host.current,
-      backgroundColor: '#3d5f2a',
+      backgroundColor: inCity ? '#6a9a43' : '#3d5f2a',
       scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH, width: VIEW_W, height: VIEW_H },
       render: { antialias: true },
       banner: false,
     });
-    game.scene.add('battle', BattleScene, true, { model: first.current, clockOffset: useGame.getState().clockOffset });
-    return () => game.destroy(true);
+    const offs: (() => void)[] = [];
+    if (inCity) {
+      let battle: SiegeBattle | null = null;
+      game.scene.add('city', CityScene, true, {
+        siege: {
+          look: m0.look!,
+          onReady: (scene: CityScene) => {
+            battle = new SiegeBattle(scene, latest.current ?? m0, useGame.getState().clockOffset);
+            if (import.meta.env.DEV) (globalThis as unknown as { __siege: unknown }).__siege = battle;
+            setLoading(false);
+          },
+        },
+      });
+      offs.push(
+        toBattle.on('model', (m) => battle?.setModel(m)),
+        toBattle.on('clock', (c) => battle?.setClock(c)),
+        toBattle.on('replay', (id) => battle?.replay(id)),
+        () => battle?.destroy(),
+      );
+    } else {
+      game.scene.add('battle', BattleScene, true, { model: m0, clockOffset: useGame.getState().clockOffset });
+      setLoading(false);
+    }
+    return () => {
+      offs.forEach((o) => o());
+      game.destroy(true);
+    };
   }, []);
   useEffect(() => {
     if (model) toBattle.emit('model', model);
@@ -95,9 +128,21 @@ export function PlaceViewer({ placeRef }: { placeRef: PlaceRef }) {
     <Modal title={model.name} onClose={close} wide icon={<SwordIcon size={28} />}>
       <div className={w.viewer}>
         <div ref={host} className={w.viewerStage} />
+        {loading && <div className={w.viewerLoading}>Preparando el escenario…</div>}
         <span className={w.viewerBadge}>
-          {model.attackers.some((a) => a.arriveAt <= now) ? '⚔ Combate en curso' : model.attackers.length ? '⚑ Ejércitos en camino' : calm ? 'En calma' : 'Tras el combate'}
+          {model.siege && !model.siege.winner
+            ? '⚔ Combate en curso'
+            : model.siege
+              ? 'Cerrando la batalla…'
+              : model.attackers.some((a) => a.arriveAt <= now)
+                ? '⚔ Combate en curso'
+                : model.attackers.length
+                  ? '⚑ Ejércitos en camino'
+                  : calm
+                    ? 'En calma'
+                    : 'Tras el combate'}
         </span>
+        {model.siege && <SiegeHud siege={model.siege} now={now} />}
       </div>
       <div className={p.stats}>
         <div className={p.stat}>
@@ -115,15 +160,32 @@ export function PlaceViewer({ placeRef }: { placeRef: PlaceRef }) {
           </b>
         </div>
       </div>
+      {model.allies.map((a) => (
+        <div key={a.id} className={w.march}>
+          <b>
+            🛡 Refuerzo de {a.name} · {a.approx ? '~' : ''}
+            {fmt(a.size)} tropas
+          </b>
+          <span>{a.arriveAt > now ? `Llega en ${fmtDuration(a.arriveAt - now)}` : 'Dentro de la ciudad, listo para defender.'}</span>
+        </div>
+      ))}
       {model.attackers.map((a) => {
         const left = a.arriveAt - now;
+        const sa = model.siege?.armies.find((x) => x.marchId === a.id);
         return (
           <div key={a.id} className={`${w.march} ${a.againstMe ? w.incoming : ''}`}>
             <b>
               ⚔ {a.isOwn ? 'Tu ejército' : `Ejército de ${a.name}`} · {a.approx ? '~' : ''}
               {fmt(a.size)} tropas
             </b>
-            <span>{left > 0 ? `Llega en ${fmtDuration(left)}` : 'Combatiendo… el servidor está resolviendo la batalla.'}</span>
+            <span>
+              {left > 0
+                ? `Llega en ${fmtDuration(left)}`
+                : sa
+                  ? `Combatiendo desde la ronda ${sa.joinedRound} · le queda ${Math.round(sa.alive * 100)} % de sus tropas`
+                  : 'Combatiendo…'}
+            </span>
+            {a.isOwn && left > 1000 && <SpeedupButtons marchId={a.id} remainingMs={left} />}
           </div>
         );
       })}
@@ -152,11 +214,43 @@ export function PlaceViewer({ placeRef }: { placeRef: PlaceRef }) {
           </div>
         ))}
       <p className={p.info}>
-        Recreación visual del combate calculado por el servidor: ves a los ejércitos llegar con su tiempo real y, cuando el servidor resuelve la
-        batalla, el resultado y la proporción de bajas reales. Las cifras de otros jugadores son aproximadas y la defensa de sus ciudades sigue
-        siendo secreta.
+        La batalla la calcula el servidor ronda a ronda (30 s de juego cada una) y aquí se representa con sus datos reales: la llegada de cada
+        ejército, las bajas de cada bando, cuándo cede la puerta y el resultado final. Las ciudades se ven por dentro con el aspecto real de sus
+        edificios; las cifras de otros jugadores son aproximadas y su guarnición sigue siendo secreta.
       </p>
     </Modal>
+  );
+}
+
+function SiegeHud({ siege, now }: { siege: NonNullable<PlaceModel['siege']>; now: number }) {
+  const last = siege.rounds[siege.rounds.length - 1];
+  const att = last ? last.attack : 1;
+  const def = last ? last.defense : 1;
+  const nextAt = siege.startAt + (siege.rounds.length + 1) * siege.roundMs;
+  return (
+    <div className={w.siegeHud}>
+      <div className={w.siegeRound}>
+        {siege.winner
+          ? siege.winner === 'attack'
+            ? 'Las defensas han caído'
+            : 'La defensa resiste'
+          : `Ronda ${siege.rounds.length + 1} / ${siege.maxRounds} · ${fmtDuration(Math.max(0, nextAt - now))}`}
+      </div>
+      <div className={w.siegeBar}>
+        <span>Atacantes</span>
+        <i style={{ width: `${Math.round(att * 100)}%` }} className={w.barAtt} />
+      </div>
+      <div className={w.siegeBar}>
+        <span>Defensores</span>
+        <i style={{ width: `${Math.round(def * 100)}%` }} className={w.barDef} />
+      </div>
+      {siege.targetKind === 'city' && (
+        <div className={w.siegeBar}>
+          <span>Muralla</span>
+          <i style={{ width: `${Math.round(siege.fortAlive * 100)}%` }} className={w.barWall} />
+        </div>
+      )}
+    </div>
   );
 }
 

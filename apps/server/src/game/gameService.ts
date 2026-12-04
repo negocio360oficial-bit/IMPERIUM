@@ -4,6 +4,8 @@ import {
   type CityState,
   type IncomingDTO,
   type MarchDTO,
+  type MarchMission,
+  type SpeedupMode,
   type TroopCounts,
   type Resources,
   type ServerMessage,
@@ -14,6 +16,7 @@ import type { Config } from '../config.js';
 import { logger } from '../logger.js';
 import {
   DuplicateRequestError,
+  InsufficientGemsError,
   VersionConflictError,
   type AllianceRecord,
   type GameRepository,
@@ -21,7 +24,7 @@ import {
   type PlayerRecord,
   type WarEffects,
 } from '../persistence/repository.js';
-import { buildMap, listReports, processWar, settleWorld, startMarch, warView, type MarchTarget } from './war.js';
+import { buildMap, listReports, processWar, settleWorld, speedupMarch, startMarch, warView, type MarchTarget } from './war.js';
 import {
   GameError,
   claimQuest,
@@ -224,9 +227,9 @@ export class GameService {
     });
   }
 
-  march(userId: string, reqId: string, target: MarchTarget, troops: TroopCounts) {
+  march(userId: string, reqId: string, target: MarchTarget, troops: TroopCounts, mission: MarchMission = 'attack') {
     return this.run(userId, reqId, async (s, now) => {
-      const r = await startMarch(this.repo, s.city, s.player, target, troops, reqId, now, { gameSpeed: this.config.gameSpeed });
+      const r = await startMarch(this.repo, s.city, s.player, target, troops, reqId, now, { gameSpeed: this.config.gameSpeed }, mission);
       await this.commit(s, r.city, r.ledger, 0, { effects: { marchInsert: r.march } });
       await this.refreshWar(s);
       // El defensor (si está conectado) ve el ataque entrante.
@@ -237,9 +240,26 @@ export class GameService {
     });
   }
 
+  speedup(userId: string, reqId: string, marchId: string, mode: SpeedupMode) {
+    return this.run(userId, reqId, async (s, now) => {
+      const r = await speedupMarch(this.repo, s.city, s.player, marchId, mode, reqId, now, { gameSpeed: this.config.gameSpeed });
+      try {
+        await this.commit(s, s.city, r.ledger, 0, { gems: -r.gems, effects: { marchTransition: r.transition } });
+      } catch (e) {
+        if (e instanceof InsufficientGemsError) throw new GameError('NO_GEMS', 'No tienes gemas suficientes.');
+        throw e;
+      }
+      this.emit(s.player.id, { type: 'player', player: this.playerDTO(s) });
+      // Con «inmediato» llega (o vuelve) ya.
+      await this.processWar(s, Date.now());
+      await this.refreshWar(s);
+      return undefined;
+    });
+  }
+
   async map(userId: string) {
     await settleWorld(this.repo, userId, Date.now(), { gameSpeed: this.config.gameSpeed });
-    return buildMap(this.repo, userId);
+    return buildMap(this.repo, userId, Date.now(), { gameSpeed: this.config.gameSpeed });
   }
 
   async reports(userId: string) {

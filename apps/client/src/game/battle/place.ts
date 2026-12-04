@@ -1,11 +1,14 @@
 import {
   campTroops,
+  visualTier,
   totalTroops,
   UNIT_TYPES,
   type BattleReportDTO,
   type CityDTO,
   type MapBattleDTO,
+  type BuildingType,
   type MapDTO,
+  type MapSiegeDTO,
   type TroopCounts,
   type UnitType,
   type WorldMarchDTO,
@@ -50,6 +53,10 @@ export interface PlaceBattle {
   defenderLoss: number;
   /** Informe completo si participaste (bajas exactas). */
   report: BattleReportDTO | null;
+  /** Batallas por rondas: ejércitos y bajas de cada uno. */
+  armies: { marchId: string; side: 'attack' | 'defense'; loss: number }[];
+  rounds: number;
+  startAt: number | null;
 }
 
 export interface PlaceModel {
@@ -71,7 +78,13 @@ export interface PlaceModel {
   /** En campo abierto: el ejército que se está viendo. */
   defender: PlaceArmy | null;
   attackers: PlaceArmy[];
+  /** Refuerzos aliados en camino o esperando en la ciudad. */
+  allies: PlaceArmy[];
   battles: PlaceBattle[];
+  /** Batalla en curso (rondas calculadas por el servidor). */
+  siege: MapSiegeDTO | null;
+  /** Aspecto de cada edificio (0..3): el castillo real, visto desde fuera. */
+  look: Record<BuildingType, 0 | 1 | 2 | 3> | null;
 }
 
 const BANDIT = '#5b4636';
@@ -104,6 +117,9 @@ function battle(b: MapBattleDTO, reports: BattleReportDTO[] | null): PlaceBattle
     attackerLoss: b.attackerLoss,
     defenderLoss: b.defenderLoss,
     report: reports?.find((r) => r.id === b.id) ?? null,
+    armies: b.armies ?? [{ marchId: b.marchId, side: 'attack', loss: b.attackerWon ? b.attackerLoss : 1 }],
+    rounds: b.rounds ?? 1,
+    startAt: b.startAt ?? null,
   };
 }
 
@@ -144,15 +160,22 @@ export function buildPlace(ref: PlaceRef, map: MapDTO, city: CityDTO | null, rep
       garrison: null,
       defender: null,
       attackers: [],
+      allies: [],
       battles: [battle(b, reports)],
+      siege: null,
+      look: null,
     };
   }
 
   if (ref.kind === 'city') {
     const c = map.cities.find((x) => x.playerId === ref.id);
     if (!c) return null;
-    const attackers = map.marches.filter((m) => m.state === 'outbound' && m.targetKind === 'city' && m.targetId === c.playerId).map(army);
+    const toCity = map.marches.filter((m) => m.state === 'outbound' && m.targetKind === 'city' && m.targetId === c.playerId);
+    const attackers = toCity.filter((m) => m.mission !== 'support').map(army);
+    const allies = toCity.filter((m) => m.mission === 'support').map(army);
     remember(attackers);
+    remember(allies);
+    const look = c.isOwn && city ? (Object.fromEntries(Object.entries(city.buildings).map(([t, b]) => [t, visualTier(b.level)])) as PlaceModel['look']) : c.look;
     return {
       key: `city:${c.playerId}`,
       kind: 'city',
@@ -168,7 +191,10 @@ export function buildPlace(ref: PlaceRef, map: MapDTO, city: CityDTO | null, rep
       garrison: c.isOwn && city ? city.troops : null,
       defender: null,
       attackers,
+      allies,
       battles: battlesFor((b) => b.kind === 'city' && b.x === c.x && b.y === c.y),
+      siege: map.sieges?.find((s) => s.targetKind === 'city' && s.targetId === c.playerId) ?? null,
+      look: look ?? null,
     };
   }
 
@@ -193,7 +219,10 @@ export function buildPlace(ref: PlaceRef, map: MapDTO, city: CityDTO | null, rep
       garrison: looted ? null : campTroops(c.level),
       defender: null,
       attackers,
+      allies: [],
       battles: battlesFor((b) => b.kind === 'camp' && b.x === c.x && b.y === c.y),
+      siege: map.sieges?.find((s) => s.targetKind === 'camp' && s.targetId === c.id) ?? null,
+      look: null,
     };
   }
 
@@ -222,13 +251,16 @@ export function buildPlace(ref: PlaceRef, map: MapDTO, city: CityDTO | null, rep
     garrison: null,
     defender: def,
     attackers,
+    allies: [],
     battles: battlesFor((b) => b.kind === 'march' && known.has(b.marchId)),
+    siege: null,
+    look: null,
   };
 }
 
 function fieldPos(m: WorldMarchDTO, now: number) {
   const back = m.state === 'returning';
-  const t0 = back ? m.arriveAt : m.departAt;
+  const t0 = back ? Math.max(m.departAt, m.arriveAt) : m.departAt;
   const t1 = back ? m.returnAt : m.arriveAt;
   const p = Math.min(1, Math.max(0, (now - t0) / Math.max(1, t1 - t0)));
   const [ax, ay, bx, by] = back ? [m.targetX, m.targetY, m.originX, m.originY] : [m.originX, m.originY, m.targetX, m.targetY];

@@ -1,4 +1,4 @@
-import type { BuildingType, Resources, TargetKind, TechId, TroopCounts, UnitType } from '@imperium/shared';
+import type { BuildingType, MarchMission, SpeedupMode, Resources, TargetKind, TechId, TroopCounts, UnitType } from '@imperium/shared';
 
 export type Result = { ok: true; gained?: Partial<Resources> } | { ok: false; code: string; message: string };
 
@@ -12,7 +12,8 @@ export interface GameTransport {
   claimQuest(questId: string): Promise<Result>;
   research(tech: TechId): Promise<Result>;
   train(unit: UnitType, count: number): Promise<Result>;
-  march(targetKind: TargetKind, targetId: string, troops: TroopCounts): Promise<Result>;
+  march(targetKind: TargetKind, targetId: string, troops: TroopCounts, mission: MarchMission): Promise<Result>;
+  speedup(marchId: string, mode: SpeedupMode): Promise<Result>;
   /** Pide el mapa del mundo; llega al estado (`map`). */
   loadMap(): Promise<Result>;
   /** Pide los informes de batalla; llegan al estado (`reports`). */

@@ -275,6 +275,11 @@ export class BattleScene extends Phaser.Scene {
     // Ejércitos que llegan.
     for (const a of m.attackers) if (!this.groups.has(a.id)) this.createGroup(a, false);
     // Combates: enlaza cada resultado con su ejército (o muestra las secuelas).
+    for (const sa of m.siege?.armies ?? []) {
+      if (sa.side === 'attack' && !this.groups.has(sa.marchId)) {
+        this.createGroup({ id: sa.marchId, name: sa.ownerName, color: sa.color, size: sa.size, approx: !sa.isOwn, mix: sa.mix, departAt: 0, arriveAt: m.siege!.startAt, isOwn: sa.isOwn, againstMe: false }, false);
+      }
+    }
     for (const b of m.battles) {
       let g = this.groups.get(b.marchId);
       if (!g) {
@@ -282,11 +287,13 @@ export class BattleScene extends Phaser.Scene {
         if (b.at < this.openedAt - 5000 && b !== m.battles[m.battles.length - 1]) continue;
         g = this.createGroup(this.armyFromBattle(b), true);
       }
-      if (!g.battle) {
-        g.battle = b;
-        const old = b.at < this.openedAt - 8000 && !g.resolveStart;
-        g.resolveStart = old ? -1 : performance.now();
-        if (old) this.applyOutcome(g, 1);
+      const linked = [g, ...b.armies.map((a) => this.groups.get(a.marchId)).filter((x): x is Group => !!x && x !== g)];
+      for (const gg of linked) {
+        if (gg.battle) continue;
+        gg.battle = b;
+        const old = b.at < this.openedAt - 8000 && !gg.resolveStart;
+        gg.resolveStart = old ? -1 : performance.now();
+        if (old) this.applyOutcome(gg, 1);
       }
     }
   }
@@ -390,6 +397,19 @@ export class BattleScene extends Phaser.Scene {
     }
   }
 
+  private killFraction(list: Soldier[], alive: number) {
+    const fighters = list.filter((s) => s.kind !== 'banner');
+    const target = Math.round(fighters.length * (1 - Phaser.Math.Clamp(alive, 0, 1)));
+    let dead = fighters.filter((s) => s.dead).length;
+    for (const s of fighters) {
+      if (dead >= target) break;
+      if (s.dead) continue;
+      this.kill(s);
+      dead++;
+    }
+    if (list === this.defenders) this.defenderFallen = Math.max(this.defenderFallen, dead);
+  }
+
   private kill(s: Soldier) {
     if (s.dead) return;
     s.dead = true;
@@ -436,6 +456,15 @@ export class BattleScene extends Phaser.Scene {
       d.img.setPosition(d.hx + lunge, d.hy);
       const walking = fighting || (this.model.kind === 'field' && !!this.model.defender);
       d.img.setTexture(figure(this, d.kind, d.color, walking ? step + d.phase : d.kind === 'banner' ? step : 0));
+    }
+    // Batalla por rondas en curso: las bajas siguen lo que calcula el servidor.
+    const siege = this.model.siege;
+    if (fighting && siege) {
+      for (const g of this.groups.values()) {
+        const a = siege.armies.find((x) => x.marchId === g.army.id);
+        if (a && !g.battle) this.killFraction(g.soldiers, a.alive);
+      }
+      this.killFraction(this.defenders, siege.garrisonAlive);
     }
     if (fighting) {
       if (Math.random() < 0.35) this.sparks.emitParticleAt(620 + Math.random() * 70, GROUND_Y - 30 + Math.random() * 110, 3);

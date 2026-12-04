@@ -1,5 +1,7 @@
 import type {
   BattleReportDTO,
+  BuildingType,
+  MarchMission,
   ChatChannel,
   CityState,
   GameEventKind,
@@ -84,7 +86,8 @@ export type LedgerReason =
   | 'train_complete'
   | 'march_start'
   | 'march_return'
-  | 'raid_loss';
+  | 'raid_loss'
+  | 'speedup';
 
 export interface LedgerEntry {
   requestId: string | null;
@@ -97,6 +100,7 @@ export interface LedgerEntry {
     count?: number;
     troops?: TroopCounts;
     march?: string;
+    gems?: number;
   };
   balanceAfter: Resources;
 }
@@ -109,6 +113,8 @@ export interface MarchRecord {
   cityId: string;
   attackerName: string;
   targetKind: TargetKind;
+  /** attack = combatir; support = reforzar la defensa de otra ciudad. */
+  mission: MarchMission;
   targetId: string;
   /** Dueño de la ciudad atacada (null para campamentos). */
   targetPlayerId: string | null;
@@ -142,6 +148,8 @@ export interface ReportRecord {
   marchId: string;
   attackerId: string;
   defenderId: string | null;
+  /** Todos los jugadores implicados (atacantes, refuerzos y defensor): todos ven el informe. */
+  participants: string[];
   at: number;
   data: Omit<BattleReportDTO, 'id' | 'role' | 'at' | 'marchId'>;
 }
@@ -152,6 +160,12 @@ export interface MarchTransition {
   to: MarchState;
   troops: TroopCounts;
   loot: Partial<Resources>;
+  /** Nueva hora de regreso (la vuelta empieza al terminar la batalla). */
+  returnAt?: number;
+  /** Inicio del tramo actual (vuelta tras la batalla, o acelerador). */
+  departAt?: number;
+  /** Nueva hora de llegada (acelerador). */
+  arriveAt?: number;
 }
 
 /** Batalla reciente con la casilla donde ocurrió. */
@@ -165,6 +179,8 @@ export interface MapCityRecord {
   name: string;
   kingdomId: string | null;
   castleLevel: number;
+  /** Nivel de cada edificio (para su aspecto visible desde fuera). */
+  levels: Partial<Record<BuildingType, number>>;
 }
 
 /**
@@ -180,6 +196,8 @@ export interface WarEffects {
   /** Emboscadas: cambio del ejército emboscado, en la misma transacción. */
   extraTransitions?: MarchTransition[];
   reports?: ReportRecord[];
+  /** Experiencia para otros jugadores que participaron (batallas con varios ejércitos). */
+  xpGrants?: { playerId: string; xp: number }[];
   /** Solo se aplica si el campamento no estaba ya saqueado en `at`. */
   campDefeat?: { id: string; until: number; at: number };
 }
@@ -198,6 +216,11 @@ export class VersionConflictError extends Error {
 export class DuplicateRequestError extends Error {
   constructor() {
     super('duplicate_request');
+  }
+}
+export class InsufficientGemsError extends Error {
+  constructor() {
+    super('insufficient_gems');
   }
 }
 export class NameTakenError extends Error {
@@ -249,6 +272,8 @@ export interface GameRepository {
   getMarch(id: string): Promise<MarchRecord | null>;
   /** Todas las marchas en camino (para el mapa). */
   listWorldMarches(limit: number): Promise<MarchRecord[]>;
+  /** Marchas que siguen yendo (o están combatiendo) contra un campamento o una ciudad. */
+  listTargetMarches(kind: 'camp' | 'city', targetId: string): Promise<MarchRecord[]>;
   /** Emboscadas en camino contra una marcha que llegan como muy tarde en `until`. */
   listInterceptsOf(marchId: string, until: number): Promise<MarchRecord[]>;
   listRecentBattles(since: number, limit: number): Promise<RecentBattleRecord[]>;
