@@ -51,6 +51,11 @@ export function PhaserCity() {
         if (s.city !== prev.city || s.clockOffset !== prev.clockOffset) pushCity();
         if (s.showLabels !== prev.showLabels) toScene.emit('labels', s.showLabels);
         if (s.dayNight !== prev.dayNight) toScene.emit('dayNight', s.dayNight);
+        // Con el mapa del mundo abierto, la ciudad no se dibuja (ahorra batería y GPU).
+        if (s.screen !== prev.screen) {
+          if (s.screen === 'map') game.loop.sleep();
+          else if (prev.screen === 'map') game.loop.wake();
+        }
       }),
     ];
     return () => {

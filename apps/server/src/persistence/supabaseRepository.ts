@@ -26,6 +26,7 @@ import {
   type MarchRecord,
   type NewPlayerInput,
   type PlayerRecord,
+  type RecentBattleRecord,
   type ReportRecord,
   type WarEffects,
 } from './repository.js';
@@ -130,12 +131,15 @@ function toMarch(r: Record<string, any>): MarchRecord {
     playerId: String(r.player_id),
     cityId: String(r.city_id),
     attackerName: String(r.attacker_name),
-    targetKind: r.target_kind === 'city' ? 'city' : 'camp',
+    targetKind: r.target_kind === 'city' ? 'city' : r.target_kind === 'march' ? 'march' : 'camp',
     targetId: String(r.target_id),
     targetPlayerId: r.target_player_id ?? null,
     targetName: String(r.target_name),
     targetX: num(r.target_x),
     targetY: num(r.target_y),
+    originX: num(r.origin_x ?? r.target_x),
+    originY: num(r.origin_y ?? r.target_y),
+    targetPhase: r.target_phase === 'outbound' || r.target_phase === 'returning' ? r.target_phase : null,
     troops: normalizeTroops(r.troops),
     loot: Object.fromEntries(
       Object.entries((r.loot ?? {}) as Record<string, unknown>)
@@ -158,6 +162,7 @@ function effectsPayload(e: WarEffects | undefined) {
   return {
     marchInsert: e.marchInsert ? marchPayload(e.marchInsert) : null,
     marchTransition: e.marchTransition ?? null,
+    extraTransitions: e.extraTransitions ?? [],
     reports: (e.reports ?? []).map((r) => ({ ...r, at: iso(r.at) })),
     campDefeat: e.campDefeat ? { id: e.campDefeat.id, until: iso(e.campDefeat.until), at: iso(e.campDefeat.at) } : null,
   };
@@ -437,6 +442,54 @@ export class SupabaseRepository implements GameRepository {
       const p = Array.isArray(r.players) ? r.players[0] : r.players;
       const castle = (r.city_buildings ?? [])[0];
       return { playerId: String(r.player_id), name: String(p?.display_name ?? ''), kingdomId: p?.kingdom_id ?? null, castleLevel: num(castle?.level) };
+    });
+  }
+
+  async getMarch(id: string): Promise<MarchRecord | null> {
+    const { data, error } = await this.db.from('marches').select('*').eq('id', id).maybeSingle();
+    if (error) fail('getMarch', error);
+    return data ? toMarch(data) : null;
+  }
+
+  async listWorldMarches(limit: number): Promise<MarchRecord[]> {
+    const { data, error } = await this.db.from('marches').select('*').neq('state', 'done').order('arrive_at').limit(limit);
+    if (error) fail('listWorldMarches', error);
+    return (data ?? []).map(toMarch);
+  }
+
+  async listInterceptsOf(marchId: string, until: number): Promise<MarchRecord[]> {
+    const { data, error } = await this.db
+      .from('marches')
+      .select('*')
+      .eq('target_kind', 'march')
+      .eq('target_id', marchId)
+      .eq('state', 'outbound')
+      .lte('arrive_at', new Date(until).toISOString())
+      .limit(50);
+    if (error) fail('listInterceptsOf', error);
+    return (data ?? []).map(toMarch);
+  }
+
+  async listRecentBattles(since: number, limit: number): Promise<RecentBattleRecord[]> {
+    const { data, error } = await this.db
+      .from('battle_reports')
+      .select('*, marches(target_x, target_y)')
+      .gte('at', new Date(since).toISOString())
+      .order('at', { ascending: false })
+      .limit(limit);
+    if (error) fail('listRecentBattles', error);
+    return (data ?? []).map((r: Record<string, any>) => {
+      const m = Array.isArray(r.marches) ? r.marches[0] : r.marches;
+      return {
+        id: String(r.id),
+        marchId: String(r.march_id),
+        attackerId: String(r.attacker_id),
+        defenderId: r.defender_id ?? null,
+        at: ms(r.at),
+        data: r.data,
+        x: num(m?.target_x),
+        y: num(m?.target_y),
+      };
     });
   }
 

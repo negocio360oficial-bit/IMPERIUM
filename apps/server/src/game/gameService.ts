@@ -21,7 +21,7 @@ import {
   type PlayerRecord,
   type WarEffects,
 } from '../persistence/repository.js';
-import { buildMap, listReports, processWar, startMarch, warView, type MarchTarget } from './war.js';
+import { buildMap, listReports, processWar, settleWorld, startMarch, warView, type MarchTarget } from './war.js';
 import {
   GameError,
   claimQuest,
@@ -238,6 +238,7 @@ export class GameService {
   }
 
   async map(userId: string) {
+    await settleWorld(this.repo, userId, Date.now(), { gameSpeed: this.config.gameSpeed });
     return buildMap(this.repo, userId);
   }
 

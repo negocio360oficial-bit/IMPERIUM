@@ -115,6 +115,11 @@ export interface MarchRecord {
   targetName: string;
   targetX: number;
   targetY: number;
+  /** Casilla de salida (la ciudad del atacante). */
+  originX: number;
+  originY: number;
+  /** Solo emboscadas: tramo en el que estaba el ejército objetivo al salir. */
+  targetPhase: 'outbound' | 'returning' | null;
   troops: TroopCounts;
   loot: Partial<Resources>;
   state: MarchState;
@@ -138,7 +143,21 @@ export interface ReportRecord {
   attackerId: string;
   defenderId: string | null;
   at: number;
-  data: Omit<BattleReportDTO, 'id' | 'role' | 'at'>;
+  data: Omit<BattleReportDTO, 'id' | 'role' | 'at' | 'marchId'>;
+}
+
+export interface MarchTransition {
+  id: string;
+  from: 'outbound' | 'returning';
+  to: MarchState;
+  troops: TroopCounts;
+  loot: Partial<Resources>;
+}
+
+/** Batalla reciente con la casilla donde ocurrió. */
+export interface RecentBattleRecord extends ReportRecord {
+  x: number;
+  y: number;
 }
 
 export interface MapCityRecord {
@@ -157,7 +176,9 @@ export interface MapCityRecord {
 export interface WarEffects {
   marchInsert?: MarchRecord;
   /** Cambio de estado protegido: solo se aplica si la marcha sigue en `from`. */
-  marchTransition?: { id: string; from: 'outbound' | 'returning'; to: MarchState; troops: TroopCounts; loot: Partial<Resources> };
+  marchTransition?: MarchTransition;
+  /** Emboscadas: cambio del ejército emboscado, en la misma transacción. */
+  extraTransitions?: MarchTransition[];
   reports?: ReportRecord[];
   /** Solo se aplica si el campamento no estaba ya saqueado en `at`. */
   campDefeat?: { id: string; until: number; at: number };
@@ -225,4 +246,10 @@ export interface GameRepository {
   getCamp(id: string): Promise<CampRecord | null>;
   listMapCities(): Promise<MapCityRecord[]>;
   listReports(playerId: string, limit: number): Promise<ReportRecord[]>;
+  getMarch(id: string): Promise<MarchRecord | null>;
+  /** Todas las marchas en camino (para el mapa). */
+  listWorldMarches(limit: number): Promise<MarchRecord[]>;
+  /** Emboscadas en camino contra una marcha que llegan como muy tarde en `until`. */
+  listInterceptsOf(marchId: string, until: number): Promise<MarchRecord[]>;
+  listRecentBattles(since: number, limit: number): Promise<RecentBattleRecord[]>;
 }

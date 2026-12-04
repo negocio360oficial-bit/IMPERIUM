@@ -211,4 +211,7 @@ jobs.push({ name: 'house_big_1', parts: [{ m: B('home_B', 'red'), x: 0.6, z: 0.5
   jobs.push({ name: `prop_${i}`, parts: [{ m: P(p), x: 0, z: 0, s: 1.3, rot: i * 35 }] }),
 );
 
+import worldJobs from './world.config.mjs';
+jobs.push(...worldJobs);
+
 export default jobs;

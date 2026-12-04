@@ -17,7 +17,8 @@ export const PROTECTION_CASTLE_LEVEL = 5;
 /** Recursos que se pueden saquear (los caballos no se roban). */
 export const LOOT_KEYS: ResourceKey[] = ['wood', 'stone', 'food', 'iron', 'gold'];
 
-export type TargetKind = 'camp' | 'city';
+/** camp = campamento de bandidos, city = ciudad de otro jugador, march = ejército enemigo en camino (emboscada). */
+export type TargetKind = 'camp' | 'city' | 'march';
 
 export interface Tile {
   x: number;
@@ -40,6 +41,76 @@ export function marchTimeSec(troops: TroopCounts, distance: number, gameSpeed: n
   for (const u of UNIT_TYPES) if (troops[u] > 0) slowest = Math.max(slowest, UNITS[u].speedMinPerTile);
   const raw = slowest * 60 * Math.max(1, distance);
   return Math.max(10, Math.round(raw / Math.max(gameSpeed, 0.01)));
+}
+
+// ── Posición de una marcha y emboscadas ───────────────────────────────
+export interface MarchPath {
+  originX: number;
+  originY: number;
+  targetX: number;
+  targetY: number;
+  state: 'outbound' | 'returning';
+  departAt: number;
+  arriveAt: number;
+  returnAt: number;
+}
+
+/** Posición (en casillas, con decimales) de una marcha en el instante t. */
+export function marchPosition(m: MarchPath, t: number): { x: number; y: number } {
+  const back = m.state === 'returning';
+  const t0 = back ? m.arriveAt : m.departAt;
+  const t1 = back ? m.returnAt : m.arriveAt;
+  const p = Math.min(1, Math.max(0, (t - t0) / Math.max(1, t1 - t0)));
+  const [ax, ay, bx, by] = back ? [m.targetX, m.targetY, m.originX, m.originY] : [m.originX, m.originY, m.targetX, m.targetY];
+  return { x: ax + (bx - ax) * p, y: ay + (by - ay) * p };
+}
+
+/** Instante en que termina el tramo actual de una marcha (llegada o regreso). */
+export function marchPhaseEnd(m: MarchPath): number {
+  return m.state === 'returning' ? m.returnAt : m.arriveAt;
+}
+
+/** Una emboscada debe llegar al menos este tiempo antes de que el ejército enemigo termine su tramo. */
+export const INTERCEPT_MARGIN_MS = 3000;
+
+/**
+ * Primer instante en que unas tropas que salen de `from` ahora pueden
+ * alcanzar a la marcha `target` antes de que termine su tramo actual.
+ * Devuelve null si no llegan a tiempo.
+ */
+export function findIntercept(
+  from: Tile,
+  troops: TroopCounts,
+  gameSpeed: number,
+  target: MarchPath,
+  now: number,
+): { at: number; x: number; y: number } | null {
+  const end = marchPhaseEnd(target) - INTERCEPT_MARGIN_MS;
+  if (end <= now) return null;
+  const reach = (t: number) => {
+    const p = marchPosition(target, t);
+    return now + marchTimeSec(troops, tileDistance(from, p), gameSpeed) * 1000 <= t;
+  };
+  const STEPS = 240;
+  let prev = now;
+  for (let i = 1; i <= STEPS; i++) {
+    const t = now + ((end - now) * i) / STEPS;
+    if (reach(t)) {
+      // Afina entre el paso anterior y este.
+      let lo = prev;
+      let hi = t;
+      for (let k = 0; k < 24; k++) {
+        const mid = (lo + hi) / 2;
+        if (reach(mid)) hi = mid;
+        else lo = mid;
+      }
+      const at = Math.ceil(hi);
+      const p = marchPosition(target, at);
+      return { at, x: p.x, y: p.y };
+    }
+    prev = t;
+  }
+  return null;
 }
 
 export function carryCapacity(troops: TroopCounts): number {
@@ -121,7 +192,7 @@ export interface BattleSide {
 export interface BattleDefender extends BattleSide {
   wall: number;
   watchtower: number;
-  /** Las ciudades conservan parte de sus tropas al perder; los campamentos no. */
+  /** Las ciudades conservan parte de sus tropas al perder; los campamentos y los ejércitos emboscados no. */
   kind: TargetKind;
 }
 
@@ -146,8 +217,8 @@ function applyLoss(troops: TroopCounts, fraction: number): TroopCounts {
  * Batalla en una sola ronda: ataque total del atacante contra defensa total
  * del defensor (muralla, torre y tropas). Gana quien tenga más; empate = gana
  * el defensor. El perdedor que ataca pierde todas sus tropas; una ciudad que
- * pierde pierde el 70 % de sus tropas (el resto se refugia); un campamento,
- * todas.
+ * pierde pierde el 70 % de sus tropas (el resto se refugia); un campamento o
+ * un ejército emboscado en campo abierto, todas.
  */
 export function resolveBattle(attacker: BattleSide, defender: BattleDefender): BattleResult {
   const attackPower = armyAttack(attacker.troops, attacker.research);
@@ -159,7 +230,7 @@ export function resolveBattle(attacker: BattleSide, defender: BattleDefender): B
       attackPower,
       defensePower,
       attackerLost: applyLoss(attacker.troops, winnerLossFraction(defensePower, attackPower)),
-      defenderLost: applyLoss(defender.troops, defender.kind === 'camp' ? 1 : 0.7),
+      defenderLost: applyLoss(defender.troops, defender.kind === 'city' ? 0.7 : 1),
     };
   }
   return {
