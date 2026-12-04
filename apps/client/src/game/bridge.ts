@@ -23,7 +23,7 @@ export interface FromScene {
 
 type Handler<T> = (payload: T) => void;
 
-class Channel<E> {
+export class Channel<E> {
   private handlers = new Map<keyof E, Set<Handler<never>>>();
   on<K extends keyof E>(type: K, fn: Handler<E[K]>): () => void {
     if (!this.handlers.has(type)) this.handlers.set(type, new Set());
@@ -37,3 +37,23 @@ class Channel<E> {
 
 export const toScene = new Channel<ToScene>();
 export const fromScene = new Channel<FromScene>();
+
+// ── Mapa del mundo ─────────────────────────────────────────────────────
+export type WorldPick = { kind: 'camp' | 'city' | 'march' | 'battle'; id: string } | null;
+
+export interface ToWorld {
+  map: import('@imperium/shared').MapDTO;
+  clock: number;
+  selected: WorldPick;
+  focus: { x: number; y: number };
+  /** Factor de zoom relativo (botones + / −). */
+  zoom: number;
+}
+export interface FromWorld {
+  progress: number;
+  ready: void;
+  pick: WorldPick;
+}
+
+export const toWorld = new Channel<ToWorld>();
+export const fromWorld = new Channel<FromWorld>();

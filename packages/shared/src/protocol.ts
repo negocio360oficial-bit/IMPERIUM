@@ -16,7 +16,7 @@ export const MAX_MESSAGE_BYTES = 4096;
 
 const reqId = z.string().uuid();
 const troopsInput = z.object({ spearman: z.number().int().min(0).max(100_000), archer: z.number().int().min(0).max(100_000), cavalry: z.number().int().min(0).max(100_000) });
-const marchTarget = { targetKind: z.enum(['camp', 'city']), targetId: z.string().uuid(), troops: troopsInput };
+const marchTarget = { targetKind: z.enum(['camp', 'city', 'march']), targetId: z.string().uuid(), troops: troopsInput };
 
 export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('hello'), token: z.string().min(10).max(4096), protocol: z.literal(PROTOCOL_VERSION) }),
@@ -91,6 +91,8 @@ export interface CityDTO extends Omit<CityState, 'playerId'> {
 export interface MarchDTO {
   id: string;
   targetKind: TargetKind;
+  originX: number;
+  originY: number;
   targetId: string;
   targetName: string;
   targetX: number;
@@ -107,6 +109,11 @@ export interface IncomingDTO {
   id: string;
   attackerName: string;
   arriveAt: number;
+  /** city = ataque a tu ciudad; march = emboscada a uno de tus ejércitos en camino. */
+  targetKind: TargetKind;
+  /** Tu ciudad (id de jugador) o tu marcha emboscada. */
+  targetId: string;
+  targetName: string;
 }
 
 export interface MapCityDTO {
@@ -119,6 +126,60 @@ export interface MapCityDTO {
   /** Protección de principiante: no se puede atacar. */
   protected: boolean;
   isOwn: boolean;
+  castleLevel: number;
+  /** Saqueada hace poco: arde hasta este instante (epoch ms). */
+  burningUntil: number | null;
+}
+
+/** Cualquier ejército en camino visible en el mapa. */
+export interface WorldMarchDTO {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  color: string;
+  isOwn: boolean;
+  /** Viene contra tu ciudad o contra uno de tus ejércitos. */
+  againstMe: boolean;
+  targetKind: TargetKind;
+  /** Campamento, jugador (ciudad) o marcha (emboscada) objetivo. */
+  targetId: string;
+  targetName: string;
+  originX: number;
+  originY: number;
+  targetX: number;
+  targetY: number;
+  state: 'outbound' | 'returning';
+  departAt: number;
+  arriveAt: number;
+  returnAt: number;
+  /** Tamaño: exacto si es tuyo, aproximado (2 cifras) si es de otro. */
+  size: number;
+  /** Proporción de cada tipo de tropa (0..1, un decimal). */
+  mix: Record<UnitType, number>;
+  /** Vuelve cargado de botín. */
+  carrying: boolean;
+  /** Su dueño está bajo protección de principiante: no se puede emboscar. */
+  protected: boolean;
+}
+
+/** Batalla reciente (para efectos en el mapa). */
+export interface MapBattleDTO {
+  id: string;
+  x: number;
+  y: number;
+  at: number;
+  kind: TargetKind;
+  attackerWon: boolean;
+  attackerName: string;
+  defenderName: string;
+  involvesMe: boolean;
+  /** Marcha atacante (para enlazar el combate con el ejército que se veía llegar). */
+  marchId: string;
+  attackerColor: string;
+  defenderColor: string;
+  /** Bajas aproximadas de cada bando (0..1, en décimas): lo que vería un testigo. */
+  attackerLoss: number;
+  defenderLoss: number;
 }
 
 export interface CampDTO {
@@ -135,10 +196,13 @@ export interface MapDTO {
   size: number;
   cities: MapCityDTO[];
   camps: CampDTO[];
+  marches: WorldMarchDTO[];
+  battles: MapBattleDTO[];
 }
 
 export interface BattleReportDTO {
   id: string;
+  marchId: string;
   at: number;
   role: 'attacker' | 'defender';
   kind: TargetKind;
@@ -162,8 +226,9 @@ export type CompletedEvent =
   | { kind: 'building'; building: BuildingType; level: number }
   | { kind: 'research'; tech: TechId; level: number }
   | { kind: 'training'; unit: UnitType; count: number }
-  | { kind: 'battle'; role: 'attacker' | 'defender'; win: boolean; target: string; opponent: string }
-  | { kind: 'return'; target: string; loot: Partial<Resources> };
+  | { kind: 'battle'; role: 'attacker' | 'defender'; win: boolean; target: string; opponent: string; ambush?: boolean }
+  | { kind: 'return'; target: string; loot: Partial<Resources> }
+  | { kind: 'missed'; target: string };
 
 export type GameEventKind = 'invasion' | 'season' | 'pass' | 'tournament' | 'special';
 

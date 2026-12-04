@@ -45,6 +45,7 @@ export type Panel =
   | { kind: 'army' }
   | { kind: 'attack'; targetKind: TargetKind; targetId: string }
   | { kind: 'reports' }
+  | { kind: 'place'; ref: import('../game/battle/place').PlaceRef }
   | null;
 
 export interface Notice {

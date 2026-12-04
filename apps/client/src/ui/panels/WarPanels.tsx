@@ -9,6 +9,7 @@ import {
   campTroops,
   carryCapacity,
   emptyTroops,
+  findIntercept,
   marchTimeSec,
   resolveBattle,
   totalTroops,
@@ -19,6 +20,7 @@ import {
 import { gameClient } from '../../net/gameClient';
 import { useGame } from '../../state/gameStore';
 import { fmt, fmtDuration } from '../format';
+import { useServerNow } from '../hooks';
 import { RESOURCE_ICONS, ScrollIcon, SwordIcon } from '../icons';
 import { troopsText } from '../world/MarchList';
 import { useTarget } from '../world/WorldMap';
@@ -33,6 +35,7 @@ export function AttackPanel({ targetKind, targetId }: { targetKind: TargetKind; 
   const speed = useGame((st) => st.world!.gameSpeed);
   const online = useGame((st) => st.status === 'online');
   const target = useTarget(targetKind, targetId);
+  const now = useServerNow(1000);
   const [troops, setTroops] = useState<TroopCounts>(emptyTroops());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,7 +50,9 @@ export function AttackPanel({ targetKind, targetId }: { targetKind: TargetKind; 
 
   const sent = Object.fromEntries(UNIT_TYPES.map((u) => [u, Math.min(troops[u], city.troops[u])])) as TroopCounts;
   const total = totalTroops(sent);
-  const sec = total > 0 ? marchTimeSec(sent, target.distance, speed) : 0;
+  const intercept = target.march && total > 0 ? findIntercept(target.home, sent, speed, target.march, now) : null;
+  const sec = target.march ? (intercept ? (intercept.at - now) / 1000 : 0) : total > 0 ? marchTimeSec(sent, target.distance, speed) : 0;
+  const tooLate = !!target.march && total > 0 && !intercept;
   const attack = armyAttack(sent, city.research);
   // Los campamentos son públicos: se puede prever el resultado con la misma regla que el servidor.
   const forecast = target.camp && total > 0
@@ -65,7 +70,7 @@ export function AttackPanel({ targetKind, targetId }: { targetKind: TargetKind; 
   }
 
   return (
-    <Modal title={`Atacar: ${target.name}`} onClose={close} icon={<SwordIcon size={30} />}>
+    <Modal title={`${target.march ? "Emboscar" : "Atacar"}: ${target.name}`} onClose={close} icon={<SwordIcon size={30} />}>
       {UNIT_TYPES.map((u) => {
         const home = city.troops[u];
         return (
@@ -101,8 +106,8 @@ export function AttackPanel({ targetKind, targetId }: { targetKind: TargetKind; 
       })}
       <div className={p.stats}>
         <div className={p.stat}><small>Ataque</small><b>{fmt(attack)}</b></div>
-        <div className={p.stat}><small>Defensa enemiga</small><b>{target.camp ? fmt(campDefense(target.camp.level)) : 'Desconocida'}</b></div>
-        <div className={p.stat}><small>Viaje (ida)</small><b>{total > 0 ? fmtDuration(sec * 1000) : '—'}</b></div>
+        <div className={p.stat}><small>{target.march ? 'Tropas enemigas' : 'Defensa enemiga'}</small><b>{target.camp ? fmt(campDefense(target.camp.level)) : target.march ? `~${fmt(target.march.size)}` : 'Desconocida'}</b></div>
+        <div className={p.stat}><small>{target.march ? 'Lo alcanzas en' : 'Viaje (ida)'}</small><b>{total > 0 && !tooLate ? fmtDuration(sec * 1000) : '—'}</b></div>
         <div className={p.stat}><small>Capacidad de carga</small><b>{fmt(carryCapacity(sent))}</b></div>
       </div>
       {forecast && (
@@ -111,6 +116,15 @@ export function AttackPanel({ targetKind, targetId }: { targetKind: TargetKind; 
             ? `Previsión: victoria, ${lossText(totalTroops(forecast.attackerLost))}.`
             : 'Previsión: derrota. Perderías todas las tropas enviadas.'}
           {target.camp && target.camp.respawnAt && target.camp.respawnAt > Date.now() ? ' (Ahora está saqueado: sin botín si llegas antes de que se rearme.)' : ''}
+        </p>
+      )}
+      {target.march && (
+        <p className={tooLate ? p.err : p.info}>
+          {tooLate
+            ? 'Con estas tropas no llegas a tiempo: llegará a su destino antes. Prueba con tropas más rápidas (caballería).'
+            : intercept
+              ? `Emboscada en campo abierto, cerca de la casilla ${Math.round(intercept.x)}:${Math.round(intercept.y)}. Sin murallas: el bando que pierde lo pierde todo. Si ganas, te quedas con el botín que lleve, hasta lo que puedan cargar tus tropas.`
+              : 'Elige tropas para calcular dónde lo alcanzas. La caballería es la más rápida.'}
         </p>
       )}
       {target.city && (
@@ -122,7 +136,7 @@ export function AttackPanel({ targetKind, targetId }: { targetKind: TargetKind; 
       <p className={p.desc}>Las tropas que salen no defienden tu ciudad ni consumen comida hasta que vuelven.</p>
       <div className={p.footer}>
         <span className={p.msg}>{error ?? (slotsFull ? `Ya tienes ${MARCH_SLOTS} marchas fuera.` : '')}</span>
-        <button className="btn btn-green" disabled={total === 0 || busy || !online || slotsFull} onClick={send}>
+        <button className="btn btn-green" disabled={total === 0 || busy || !online || slotsFull || tooLate} onClick={send}>
           <SwordIcon size={18} /> {busy ? 'Enviando…' : 'Enviar tropas'}
         </button>
       </div>

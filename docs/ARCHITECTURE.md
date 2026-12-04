@@ -68,6 +68,8 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 - **Botín:** campamento = botín fijo según nivel; queda saqueado 30 min de juego. Ciudad = 25 % de lo que excede la protección del Almacén (1.000 + 600 × nivel), sin caballos. En ambos casos limitado por la capacidad de carga. Al volver, el botín entra hasta llenar el Almacén.
 - **Protección de principiante:** no se puede atacar una ciudad con Castillo por debajo de nivel 5.
 - Registro: `march_start`, `march_return` y `raid_loss` en `resource_ledger`; cada batalla genera un informe para atacante y defensor.
+- **Emboscadas:** se puede atacar a un ejército en camino (`targetKind = 'march'`). El servidor calcula con `findIntercept` el primer punto de su ruta al que llegan tus tropas antes de que alcance su destino (margen de 3 s); si no llegas, rechaza la orden (`TOO_LATE`). Al llegar, el combate es en campo abierto (sin muralla ni torre). Si el objetivo ya cambió de fase (llegó, volvió o murió) la emboscada se pierde y tus tropas regresan (`missed`). La protección de principiante también protege a los ejércitos de ese jugador.
+- **Resolución del mundo:** al pedir el mapa, el servidor resuelve también las marchas vencidas de hasta 3 jugadores más (`settleWorld`), con las mismas transacciones protegidas: el resultado es idéntico lo pida quien lo pida.
 - Limitaciones actuales: no hay espionaje (la defensa de otra ciudad es desconocida), atacar ciudades no da XP, no hay refuerzos ni cancelación de marchas.
 
 ## Cliente
@@ -82,7 +84,9 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 - `game/city/effects.ts`: burbujas de recolección (aparecen al 5 % de la capacidad, doradas cuando están llenas), texto flotante y partículas al recolectar, ciclo de día y noche (12 minutos, solo visual, desactivable en Ajustes) con luces en torres y casas.
 - `audio/audio.ts`: efectos y música ambiental generados con Web Audio (sin archivos de terceros). Se activan tras el primer clic y se configuran en Ajustes.
 - `ui/hud/QuestTracker.tsx`, `ui/hud/Tutorial.tsx`, `ui/panels/ProgressPanels.tsx`: misión actual, botón «Recolectar todo», guía de bienvenida, lista de misiones y perfil (con cambio de contraseña: se verifica la actual con Supabase Auth antes de cambiarla).
-- `ui/world/WorldMap.tsx`, `MarchList.tsx`, `ui/panels/WarPanels.tsx`: mapa del mundo (campamentos, ciudades, marchas en curso), panel de ataque con previsión contra campamentos e informes de batalla. Se recargan solos tras cada batalla o regreso.
+- `game/world/WorldScene.ts`, `terrain.ts`, `troopArt.ts`: mapa del mundo isométrico en Phaser. El terreno (relieve por ruido, reinos, ríos, caminos, costa) se hornea una vez en un canvas; castillos y campamentos usan los sprites KayKit; los ejércitos son figuras dibujadas por código (lanceros, arqueros, caballería, carretas con botín) del color de su dueño. Efectos: fuego en ciudades saqueadas y combates recientes, chispas, polvo, flechas, escudo de protección. Zoom con rueda, pellizco o botones; arrastrar para moverse; los ejércitos se pueden seleccionar.
+- `game/battle/BattleScene.ts`, `place.ts`, `ui/world/PlaceViewer.tsx`: «Entrar» a un castillo, campamento, ejército o batalla. Es una recreación visual: los ejércitos aparecen 40 s antes de su llegada real, combaten hasta que el servidor resuelve y entonces se muestra el resultado real y la proporción de bajas (exacta si tienes el informe, redondeada a décimas si no). Hay repetición de combates recientes.
+- `ui/world/WorldMap.tsx`, `MarchList.tsx`, `ui/panels/WarPanels.tsx`: ficha del objetivo (atacar, emboscar, entrar, seguir), marchas en curso, panel de ataque con previsión e informes de batalla. Se recargan solos tras cada batalla o regreso.
 - `game/bridge.ts`: canal tipado entre React y Phaser.
 
 ## Qué funciona y qué es demostración

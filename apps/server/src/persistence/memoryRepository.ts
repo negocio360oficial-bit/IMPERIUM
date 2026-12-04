@@ -73,14 +73,15 @@ export class MemoryRepository implements GameRepository {
     }
     // Comprobaciones de guerra antes de escribir nada (todo o nada).
     const tr = effects?.marchTransition;
-    if (tr && this.marches.get(tr.id)?.state !== tr.from) throw new VersionConflictError();
+    const trs = [...(tr ? [tr] : []), ...(effects?.extraTransitions ?? [])];
+    for (const t of trs) if (this.marches.get(t.id)?.state !== t.from) throw new VersionConflictError();
     const cd = effects?.campDefeat;
     if (cd) {
       const camp = this.camps.get(cd.id);
       if (!camp || (camp.defeatedUntil !== null && camp.defeatedUntil > cd.at)) throw new VersionConflictError();
     }
     if (effects?.marchInsert) this.marches.set(effects.marchInsert.id, structuredClone(effects.marchInsert));
-    if (tr) this.marches.set(tr.id, { ...this.marches.get(tr.id)!, state: tr.to, troops: { ...tr.troops }, loot: { ...tr.loot } });
+    for (const t of trs) this.marches.set(t.id, { ...this.marches.get(t.id)!, state: t.to, troops: { ...t.troops }, loot: { ...t.loot } });
     if (cd) this.camps.get(cd.id)!.defeatedUntil = cd.until;
     for (const r of effects?.reports ?? []) this.reports.push(structuredClone(r));
     for (const l of ledger) if (l.requestId) this.requestIds.add(`${city.playerId}:${l.requestId}`);
@@ -175,6 +176,35 @@ export class MemoryRepository implements GameRepository {
       kingdomId: p.kingdomId,
       castleLevel: this.cities.get(p.id)?.buildings.castle.level ?? 0,
     }));
+  }
+
+  async getMarch(id: string) {
+    const m = this.marches.get(id);
+    return m ? structuredClone(m) : null;
+  }
+
+  async listWorldMarches(limit: number) {
+    return [...this.marches.values()]
+      .filter((m) => m.state !== 'done')
+      .slice(0, limit)
+      .map((m) => structuredClone(m));
+  }
+
+  async listInterceptsOf(marchId: string, until: number) {
+    return [...this.marches.values()]
+      .filter((m) => m.targetKind === 'march' && m.targetId === marchId && m.state === 'outbound' && m.arriveAt <= until)
+      .map((m) => structuredClone(m));
+  }
+
+  async listRecentBattles(since: number, limit: number) {
+    return this.reports
+      .filter((r) => r.at >= since)
+      .slice(-limit)
+      .reverse()
+      .map((r) => {
+        const m = this.marches.get(r.marchId);
+        return { ...structuredClone(r), x: m?.targetX ?? 0, y: m?.targetY ?? 0 };
+      });
   }
 
   async listReports(playerId: string, limit: number) {

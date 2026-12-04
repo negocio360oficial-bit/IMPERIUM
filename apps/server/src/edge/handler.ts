@@ -32,7 +32,7 @@ import {
   startTraining,
 } from '../game/rules.js';
 import { WORLD_NAME } from '../world/worldData.js';
-import { buildMap, listReports, processWar, startMarch, warView } from '../game/war.js';
+import { buildMap, listReports, processWar, settleWorld, startMarch, warView } from '../game/war.js';
 
 /**
  * Lógica HTTP del servidor autoritativo sin estado (Supabase Edge Function).
@@ -290,12 +290,15 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
         action: 'bootstrap',
         ...state,
         world: { name: WORLD_NAME, gameSpeed: deps.gameSpeed, kingdoms: kingdoms.map((k) => toKingdomDTO(k, player!.id)) },
-        map: await buildMap(repo, player.id),
+        map: await buildMap(repo, player.id, now()),
         events: events.map(toEventDTO),
         chat: [...world, ...ally].sort((a, b) => a.at - b.at).map(toChatDTO),
       });
     }
-    if (body.action === 'map') return json(200, { ok: true, action: 'map', ...state, map: await buildMap(repo, player.id) });
+    if (body.action === 'map') {
+      await settleWorld(repo, player.id, now(), opts);
+      return json(200, { ok: true, action: 'map', ...state, map: await buildMap(repo, player.id, now()) });
+    }
     if (body.action === 'reports') return json(200, { ok: true, action: 'reports', ...state, reports: await listReports(repo, player.id) });
     return json(200, { ok: true, action: body.action, ...state, ...(gained ? { gained } : {}) });
   } catch (e) {
