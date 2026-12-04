@@ -142,6 +142,18 @@ export class Gateway {
           await this.game.train(c.userId, msg.reqId, msg.unit, msg.count);
           return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true });
         }
+        case 'army.march': {
+          await this.game.march(c.userId, msg.reqId, { kind: msg.targetKind, id: msg.targetId }, msg.troops);
+          return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true });
+        }
+        case 'world.map': {
+          this.raw(c, { type: 'map', map: await this.game.map(c.userId) });
+          return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true });
+        }
+        case 'reports.list': {
+          this.raw(c, { type: 'reports', reports: await this.game.reports(c.userId) });
+          return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true });
+        }
         case 'chat.send': {
           const s = this.game.getSession(c.userId);
           if (!s) throw new GameError('NO_SESSION', 'Sesión no iniciada.');
@@ -183,6 +195,7 @@ export class Gateway {
           gameSpeed: this.config.gameSpeed,
           kingdoms: kingdoms.map((k) => toKingdomDTO(k, session.player.id)),
         },
+        map: await this.game.map(session.player.id),
         events: events.map(toEventDTO),
         chat,
       });

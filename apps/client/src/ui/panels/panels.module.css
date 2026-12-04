@@ -98,3 +98,7 @@
   .row { flex-wrap: wrap; }
   .row > .btn { width: 100%; }
 }
+
+/* Fase 3: informes */
+.reportHead { all: unset; cursor: pointer; display: inline; }
+.reportHead:focus-visible { outline: 2px solid var(--gold); }

@@ -26,6 +26,10 @@ export interface UnitDef {
   /** Comida por hora que consume cada unidad. */
   upkeep: number;
   power: number;
+  /** Minutos por casilla del mapa (antes de la velocidad del mundo). */
+  speedMinPerTile: number;
+  /** Recursos que puede cargar cada unidad al volver de un saqueo. */
+  carry: number;
   needs: { building: BuildingType; level: number }[];
 }
 
@@ -41,6 +45,8 @@ export const UNITS: Record<UnitType, UnitDef> = {
     defense: 18,
     upkeep: 1,
     power: 7,
+    speedMinPerTile: 6,
+    carry: 25,
     needs: [{ building: 'barracks', level: 1 }],
   },
   archer: {
@@ -54,6 +60,8 @@ export const UNITS: Record<UnitType, UnitDef> = {
     defense: 10,
     upkeep: 1,
     power: 7,
+    speedMinPerTile: 6,
+    carry: 20,
     needs: [{ building: 'barracks', level: 3 }],
   },
   cavalry: {
@@ -67,6 +75,8 @@ export const UNITS: Record<UnitType, UnitDef> = {
     defense: 22,
     upkeep: 3,
     power: 16,
+    speedMinPerTile: 3,
+    carry: 60,
     needs: [
       { building: 'barracks', level: 5 },
       { building: 'smithy', level: 1 },

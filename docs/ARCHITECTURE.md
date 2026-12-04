@@ -57,7 +57,18 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 
 ## Base de datos (`supabase/migrations`)
 
-`kingdoms`, `alliances`, `players` (enlazado con `auth.users`), `cities` (con `version`; investigación, tropas y cola de entrenamiento en columnas jsonb escritas solo por `imperium_commit_city` vía `p_military`), `city_buildings`, `resource_ledger`, `game_events`, `chat_messages` (publicada en Realtime).
+`kingdoms`, `alliances`, `players` (enlazado con `auth.users`), `cities` (con `version`; investigación, tropas y cola de entrenamiento en columnas jsonb escritas solo por `imperium_commit_city` vía `p_military`), `city_buildings`, `resource_ledger`, `game_events`, `chat_messages` (publicada en Realtime), `npc_camps` (48 campamentos generados de forma determinista por `apps/server/src/world/camps.ts`), `marches` y `battle_reports`. Estas tres últimas tienen RLS sin políticas: el navegador no puede leerlas ni escribirlas; solo `imperium_commit_city` (service_role) las modifica vía `p_effects`, en la misma transacción que la ciudad afectada.
+
+## Mapa, marchas y combate (Fase 3)
+
+- Mapa de 64×64 casillas. La ciudad de cada jugador está en la casilla de su reino; los campamentos de bandidos (nivel 1–10) están en tierra firme.
+- **Marchas** (`apps/server/src/game/war.ts`): máximo 2 fuera a la vez. Tiempo = minutos por casilla de la tropa más lenta × distancia ÷ velocidad del juego (mínimo 10 s); la vuelta dura lo mismo. Las tropas que salen se restan de la ciudad, no defienden y no consumen comida hasta que vuelven.
+- **Resolución perezosa:** cada petición de un jugador resuelve primero sus marchas vencidas (propias y las que llegan a su ciudad) en orden cronológico. Cada cambio de estado (`outbound → returning → done`) va protegido por el estado anterior dentro de la transacción: una batalla o un botín no se pueden aplicar dos veces aunque lleguen peticiones simultáneas. La batalla usa la defensa que tiene la ciudad en el momento en que se resuelve.
+- **Combate:** una ronda. Ataque total (tropas + Forja de armas) contra defensa total (muralla, torre, tropas, Armaduras y Fortificación). Gana el atacante si su ataque es mayor; el empate es para el defensor. El ganador pierde `min(90 %, 50 % × (perdedor/ganador)^1.5)` de sus tropas; un atacante derrotado lo pierde todo; una ciudad derrotada pierde el 70 % de sus tropas, un campamento todas.
+- **Botín:** campamento = botín fijo según nivel; queda saqueado 30 min de juego. Ciudad = 25 % de lo que excede la protección del Almacén (1.000 + 600 × nivel), sin caballos. En ambos casos limitado por la capacidad de carga. Al volver, el botín entra hasta llenar el Almacén.
+- **Protección de principiante:** no se puede atacar una ciudad con Castillo por debajo de nivel 5.
+- Registro: `march_start`, `march_return` y `raid_loss` en `resource_ledger`; cada batalla genera un informe para atacante y defensor.
+- Limitaciones actuales: no hay espionaje (la defensa de otra ciudad es desconocida), atacar ciudades no da XP, no hay refuerzos ni cancelación de marchas.
 
 ## Cliente
 
@@ -71,23 +82,23 @@ El cliente elige con `VITE_BACKEND=supabase|node` (`src/net/gameClient.ts`).
 - `game/city/effects.ts`: burbujas de recolección (aparecen al 5 % de la capacidad, doradas cuando están llenas), texto flotante y partículas al recolectar, ciclo de día y noche (12 minutos, solo visual, desactivable en Ajustes) con luces en torres y casas.
 - `audio/audio.ts`: efectos y música ambiental generados con Web Audio (sin archivos de terceros). Se activan tras el primer clic y se configuran en Ajustes.
 - `ui/hud/QuestTracker.tsx`, `ui/hud/Tutorial.tsx`, `ui/panels/ProgressPanels.tsx`: misión actual, botón «Recolectar todo», guía de bienvenida, lista de misiones y perfil (con cambio de contraseña: se verifica la actual con Supabase Auth antes de cambiarla).
+- `ui/world/WorldMap.tsx`, `MarchList.tsx`, `ui/panels/WarPanels.tsx`: mapa del mundo (campamentos, ciudades, marchas en curso), panel de ataque con previsión contra campamentos e informes de batalla. Se recargan solos tras cada batalla o regreso.
 - `game/bridge.ts`: canal tipado entre React y Phaser.
 
 ## Qué funciona y qué es demostración
 
-**Real (validado en el servidor y persistido):** registro e inicio de sesión con usuario y contraseña, creación del reino, producción y almacén, recolección de producción, misiones de inicio con recompensa única, investigación en la Academia, entrenamiento de tropas con consumo de comida, defensa de la ciudad (como valor), cambio de contraseña, construcción y mejora de los 13 edificios con requisitos, costes, tiempos y cola de obra (2 cuadrillas con VIP 3 o más), XP y nivel del señor, poder, chat de mundo en tiempo real, mapa político con los reinos reales.
+**Real (validado en el servidor y persistido):** registro e inicio de sesión con usuario y contraseña, creación del reino, producción y almacén, recolección de producción, misiones de inicio con recompensa única, investigación en la Academia, entrenamiento de tropas con consumo de comida, defensa de la ciudad (como valor), cambio de contraseña, construcción y mejora de los 13 edificios con requisitos, costes, tiempos y cola de obra (2 cuadrillas con VIP 3 o más), XP y nivel del señor, poder, chat de mundo en tiempo real, mapa del mundo con campamentos y ciudades reales, marchas, combate contra campamentos y contra otros jugadores (con protección de principiante), saqueo e informes de batalla.
 
 **Demostración o informativo:**
 - Perfil inicial: por defecto `fresh` (castillo nivel 1, 2.500 de cada recurso y 200 gemas). Con `STARTER_PROFILE=demo` se crea una ciudad desarrollada para enseñarla.
 - Gemas: se ganan con misiones, pero aún no tienen uso.
 - Eventos: los publica el servidor y se marcan como vista previa, sin recompensas.
 - Chat de alianza: funciona si el jugador pertenece a una alianza, pero todavía no se pueden crear alianzas.
-- Defensa y ataque: se calculan y se muestran, pero aún no hay combate.
 - Módulos Alianza, Comercio, Inventario, Tienda y Mensajes: pantallas "en desarrollo" con la hoja de ruta. No muestran datos falsos.
 
 ## Próximas etapas
 
-1. Fase 3: mapa del mundo por casillas, marchas y combate resuelto en el servidor (usa ataque, defensa e investigaciones de la Fase 2), informes de batalla.
-2. Alianzas: crear, unirse, rangos y ayuda mutua.
+1. Alianzas: crear, unirse, rangos, ayuda mutua y refuerzos.
+2. Espionaje y cancelación de marchas.
 3. Comercio en el Mercado.
 4. Mensajería privada.

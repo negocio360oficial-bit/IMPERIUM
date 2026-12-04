@@ -6,11 +6,11 @@ import {
   isTechId,
   normalizeResearch,
   normalizeTraining,
-  normalizeTroops,
   newBuilding,
   type BuildingState,
   type CityState,
   type Resources,
+  normalizeTroops,
 } from '@imperium/shared';
 import {
   DuplicateRequestError,
@@ -20,9 +20,14 @@ import {
   type CommitInput,
   type GameEventRecord,
   type GameRepository,
+  type CampRecord,
   type KingdomRecord,
+  type MapCityRecord,
+  type MarchRecord,
   type NewPlayerInput,
   type PlayerRecord,
+  type ReportRecord,
+  type WarEffects,
 } from './repository.js';
 
 /**
@@ -119,6 +124,45 @@ function militaryPayload(city: Pick<CityState, 'research' | 'researchJob' | 'tro
   };
 }
 
+function toMarch(r: Record<string, any>): MarchRecord {
+  return {
+    id: String(r.id),
+    playerId: String(r.player_id),
+    cityId: String(r.city_id),
+    attackerName: String(r.attacker_name),
+    targetKind: r.target_kind === 'city' ? 'city' : 'camp',
+    targetId: String(r.target_id),
+    targetPlayerId: r.target_player_id ?? null,
+    targetName: String(r.target_name),
+    targetX: num(r.target_x),
+    targetY: num(r.target_y),
+    troops: normalizeTroops(r.troops),
+    loot: Object.fromEntries(
+      Object.entries((r.loot ?? {}) as Record<string, unknown>)
+        .filter(([k, v]) => (RESOURCE_KEYS as readonly string[]).includes(k) && num(v) > 0)
+        .map(([k, v]) => [k, Math.floor(num(v))]),
+    ) as Partial<Resources>,
+    state: r.state,
+    departAt: ms(r.depart_at),
+    arriveAt: ms(r.arrive_at),
+    returnAt: ms(r.return_at),
+  };
+}
+
+function marchPayload(m: MarchRecord) {
+  return { ...m, departAt: iso(m.departAt), arriveAt: iso(m.arriveAt), returnAt: iso(m.returnAt) };
+}
+
+function effectsPayload(e: WarEffects | undefined) {
+  if (!e) return null;
+  return {
+    marchInsert: e.marchInsert ? marchPayload(e.marchInsert) : null,
+    marchTransition: e.marchTransition ?? null,
+    reports: (e.reports ?? []).map((r) => ({ ...r, at: iso(r.at) })),
+    campDefeat: e.campDefeat ? { id: e.campDefeat.id, until: iso(e.campDefeat.until), at: iso(e.campDefeat.at) } : null,
+  };
+}
+
 function buildingsPayload(city: Pick<CityState, 'buildings'>) {
   return BUILDING_TYPES.map((t) => {
     const b = city.buildings[t];
@@ -204,7 +248,7 @@ export class SupabaseRepository implements GameRepository {
     return data ? toCity(data) : null;
   }
 
-  async commitCity({ city, expectedVersion, ledger, xpDelta, gemsDelta, questId }: CommitInput) {
+  async commitCity({ city, expectedVersion, ledger, xpDelta, gemsDelta, questId, effects }: CommitInput) {
     const { data, error } = await this.db.rpc('imperium_commit_city', {
       p_city_id: city.id,
       p_expected_version: expectedVersion,
@@ -221,6 +265,7 @@ export class SupabaseRepository implements GameRepository {
       p_gems_delta: gemsDelta ?? 0,
       p_quest: questId ?? null,
       p_military: militaryPayload(city),
+      p_effects: effectsPayload(effects),
     });
     if (error) {
       if (error.message.includes('version_conflict')) throw new VersionConflictError();
@@ -340,4 +385,80 @@ export class SupabaseRepository implements GameRepository {
       }),
     );
   }
+
+  // ── Guerra ───────────────────────────────────────────────────────────
+  async listDueMarches(playerId: string, now: number) {
+    const t = new Date(now).toISOString();
+    const [own, incoming] = await Promise.all([
+      this.db
+        .from('marches')
+        .select('*')
+        .eq('player_id', playerId)
+        .or(`and(state.eq.outbound,arrive_at.lte.${t}),and(state.eq.returning,return_at.lte.${t})`)
+        .limit(50),
+      this.db.from('marches').select('*').eq('target_player_id', playerId).eq('state', 'outbound').lte('arrive_at', t).limit(50),
+    ]);
+    if (own.error) fail('listDueMarches', own.error);
+    if (incoming.error) fail('listDueMarches', incoming.error);
+    const all = [...(own.data ?? []), ...(incoming.data ?? [])].map(toMarch);
+    return [...new Map(all.map((m) => [m.id, m])).values()];
+  }
+
+  async listActiveMarches(playerId: string) {
+    const [own, incoming] = await Promise.all([
+      this.db.from('marches').select('*').eq('player_id', playerId).neq('state', 'done').limit(20),
+      this.db.from('marches').select('*').eq('target_player_id', playerId).eq('state', 'outbound').limit(50),
+    ]);
+    if (own.error) fail('listActiveMarches', own.error);
+    if (incoming.error) fail('listActiveMarches', incoming.error);
+    return { own: (own.data ?? []).map(toMarch), incoming: (incoming.data ?? []).map(toMarch) };
+  }
+
+  async listCamps(): Promise<CampRecord[]> {
+    const { data, error } = await this.db.from('npc_camps').select('*').limit(500);
+    if (error) fail('listCamps', error);
+    return (data ?? []).map(toCamp);
+  }
+
+  async getCamp(id: string) {
+    const { data, error } = await this.db.from('npc_camps').select('*').eq('id', id).maybeSingle();
+    if (error) fail('getCamp', error);
+    return data ? toCamp(data) : null;
+  }
+
+  async listMapCities(): Promise<MapCityRecord[]> {
+    const { data, error } = await this.db
+      .from('cities')
+      .select('player_id, players!inner(display_name, kingdom_id), city_buildings(level, building_type)')
+      .eq('city_buildings.building_type', 'castle')
+      .limit(1000);
+    if (error) fail('listMapCities', error);
+    return (data ?? []).map((r: Record<string, any>) => {
+      const p = Array.isArray(r.players) ? r.players[0] : r.players;
+      const castle = (r.city_buildings ?? [])[0];
+      return { playerId: String(r.player_id), name: String(p?.display_name ?? ''), kingdomId: p?.kingdom_id ?? null, castleLevel: num(castle?.level) };
+    });
+  }
+
+  async listReports(playerId: string, limit: number): Promise<ReportRecord[]> {
+    const { data, error } = await this.db
+      .from('battle_reports')
+      .select('*')
+      .or(`attacker_id.eq.${playerId},defender_id.eq.${playerId}`)
+      .order('at', { ascending: false })
+      .limit(limit);
+    if (error) fail('listReports', error);
+    return (data ?? []).map((r: Record<string, any>) => ({
+      id: String(r.id),
+      marchId: String(r.march_id),
+      attackerId: String(r.attacker_id),
+      defenderId: r.defender_id ?? null,
+      at: ms(r.at),
+      data: r.data,
+    }));
+  }
+}
+
+function toCamp(r: Record<string, any>): CampRecord {
+  return { id: String(r.id), name: String(r.name), level: num(r.level), x: num(r.x), y: num(r.y), defeatedUntil: r.defeated_until ? ms(r.defeated_until) : null };
 }

@@ -6,7 +6,9 @@ import {
   type EdgeRequest,
   type EdgeResponse,
   type EdgeState,
+  type TargetKind,
   type TechId,
+  type TroopCounts,
   type UnitType,
 } from '@imperium/shared';
 import { notifyCompleted } from './completed';
@@ -111,6 +113,8 @@ export class SupabaseTransport implements GameTransport {
       ...BUILDING_TYPES.map((t) => city.buildings[t].construction?.endsAt),
       city.researchJob?.endsAt,
       ...city.training.map((b) => b.endsAt),
+      ...city.marches.map((m) => (m.state === 'outbound' ? m.arriveAt : m.returnAt)),
+      ...city.incoming.map((m) => m.arriveAt),
     ].filter((v): v is number => !!v);
     if (ends.length === 0) return;
     const next = Math.min(...ends) - (Date.now() + clockOffset);
@@ -176,13 +180,27 @@ export class SupabaseTransport implements GameTransport {
     return this.act({ action: 'train', reqId: crypto.randomUUID(), unit, count });
   }
 
+  march(targetKind: TargetKind, targetId: string, troops: TroopCounts): Promise<Result> {
+    return this.act({ action: 'march', reqId: crypto.randomUUID(), targetKind, targetId, troops });
+  }
+
+  loadMap(): Promise<Result> {
+    return this.act({ action: 'map' });
+  }
+
+  loadReports(): Promise<Result> {
+    return this.act({ action: 'reports' });
+  }
+
   /** Acción que modifica la ciudad: aplica el estado devuelto (también en error). */
-  private async act(body: Extract<EdgeRequest, { reqId: string }>): Promise<Result> {
+  private async act(body: Exclude<EdgeRequest, { action: 'bootstrap' | 'chat' }>): Promise<Result> {
     const res = await this.call(body);
     if (res.ok) {
+      if (res.action === 'map') useGame.getState().setMap(res.map);
+      if (res.action === 'reports') useGame.getState().setReports(res.reports);
       if (res.action !== 'bootstrap' && res.action !== 'chat') {
         this.applyState(res);
-        return { ok: true, gained: res.gained };
+        return { ok: true, gained: 'gained' in res ? res.gained : undefined };
       }
       return { ok: true };
     }

@@ -16,7 +16,7 @@ import {
 import { toScene } from '../../game/bridge';
 import { gameClient } from '../../net/gameClient';
 import { useGame } from '../../state/gameStore';
-import { fmt } from '../format';
+import { fmt, fmtDuration } from '../format';
 import { useServerNow } from '../hooks';
 import { RESOURCE_ICONS, ScrollIcon } from '../icons';
 import s from './hud.module.css';
@@ -81,6 +81,12 @@ export function QuestTracker() {
 
   return (
     <div className={s.questBox}>
+      {city.incoming.length > 0 && (
+        <button className={s.incomingAlert} onClick={() => useGame.getState().openPanel({ kind: 'army' })}>
+          ⚔ Ataque de {city.incoming[0]!.attackerName} en {fmtDuration(city.incoming[0]!.arriveAt - now)}
+          {city.incoming.length > 1 ? ` (+${city.incoming.length - 1})` : ''}
+        </button>
+      )}
       {ready.length > 0 && (
         <button className={s.collectAll} onClick={collectAll} disabled={busy} title={ready.map((t) => BUILDINGS[t].name).join(', ')}>
           <span className={s.collectIcon}>✦</span> Recolectar todo <b>{ready.length}</b>

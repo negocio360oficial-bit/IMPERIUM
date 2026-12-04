@@ -4,6 +4,7 @@ import type { CityState } from './economy.js';
 import { UNIT_TYPES, type DefenseBreakdown, type UnitType } from './military.js';
 import { TECH_IDS, type TechId } from './research.js';
 import type { Resources } from './resources.js';
+import type { TargetKind } from './war.js';
 
 /**
  * Protocolo WebSocket cliente <-> servidor de juego.
@@ -14,6 +15,8 @@ export const MAX_CHAT_LENGTH = 240;
 export const MAX_MESSAGE_BYTES = 4096;
 
 const reqId = z.string().uuid();
+const troopsInput = z.object({ spearman: z.number().int().min(0).max(100_000), archer: z.number().int().min(0).max(100_000), cavalry: z.number().int().min(0).max(100_000) });
+const marchTarget = { targetKind: z.enum(['camp', 'city']), targetId: z.string().uuid(), troops: troopsInput };
 
 export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('hello'), token: z.string().min(10).max(4096), protocol: z.literal(PROTOCOL_VERSION) }),
@@ -24,6 +27,9 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('quest.claim'), reqId, questId: z.string().min(1).max(40) }),
   z.object({ type: z.literal('city.research'), reqId, tech: z.enum(TECH_IDS) }),
   z.object({ type: z.literal('city.train'), reqId, unit: z.enum(UNIT_TYPES), count: z.number().int().min(1).max(1000) }),
+  z.object({ type: z.literal('army.march'), reqId, ...marchTarget }),
+  z.object({ type: z.literal('world.map'), reqId }),
+  z.object({ type: z.literal('reports.list'), reqId }),
   z.object({
     type: z.literal('chat.send'),
     reqId,
@@ -76,13 +82,88 @@ export interface CityDTO extends Omit<CityState, 'playerId'> {
   defense: DefenseBreakdown;
   /** Ataque total del ejército en casa. */
   attack: number;
+  /** Marchas propias en curso. */
+  marches: MarchDTO[];
+  /** Ataques enemigos en camino (solo atacante y hora de llegada). */
+  incoming: IncomingDTO[];
+}
+
+export interface MarchDTO {
+  id: string;
+  targetKind: TargetKind;
+  targetId: string;
+  targetName: string;
+  targetX: number;
+  targetY: number;
+  troops: Record<UnitType, number>;
+  state: 'outbound' | 'returning';
+  departAt: number;
+  arriveAt: number;
+  returnAt: number;
+  loot: Partial<Resources>;
+}
+
+export interface IncomingDTO {
+  id: string;
+  attackerName: string;
+  arriveAt: number;
+}
+
+export interface MapCityDTO {
+  playerId: string;
+  name: string;
+  x: number;
+  y: number;
+  power: number;
+  color: string;
+  /** Protección de principiante: no se puede atacar. */
+  protected: boolean;
+  isOwn: boolean;
+}
+
+export interface CampDTO {
+  id: string;
+  name: string;
+  level: number;
+  x: number;
+  y: number;
+  /** Si fue saqueado, cuándo vuelve a estar ocupado (epoch ms). */
+  respawnAt: number | null;
+}
+
+export interface MapDTO {
+  size: number;
+  cities: MapCityDTO[];
+  camps: CampDTO[];
+}
+
+export interface BattleReportDTO {
+  id: string;
+  at: number;
+  role: 'attacker' | 'defender';
+  kind: TargetKind;
+  attackerName: string;
+  defenderName: string;
+  /** Resultado desde el punto de vista del atacante. */
+  win: boolean;
+  attackPower: number;
+  defensePower: number;
+  attackerSent: Record<UnitType, number>;
+  attackerLost: Record<UnitType, number>;
+  defenderTroops: Record<UnitType, number>;
+  defenderLost: Record<UnitType, number>;
+  wall: number;
+  watchtower: number;
+  loot: Partial<Resources>;
 }
 
 /** Algo que terminó mientras el jugador no miraba (o justo ahora). */
 export type CompletedEvent =
   | { kind: 'building'; building: BuildingType; level: number }
   | { kind: 'research'; tech: TechId; level: number }
-  | { kind: 'training'; unit: UnitType; count: number };
+  | { kind: 'training'; unit: UnitType; count: number }
+  | { kind: 'battle'; role: 'attacker' | 'defender'; win: boolean; target: string; opponent: string }
+  | { kind: 'return'; target: string; loot: Partial<Resources> };
 
 export type GameEventKind = 'invasion' | 'season' | 'pass' | 'tournament' | 'special';
 
@@ -126,6 +207,7 @@ export type ServerMessage =
       player: PlayerDTO;
       city: CityDTO;
       world: WorldDTO;
+      map: MapDTO;
       events: GameEventDTO[];
       chat: ChatMessageDTO[];
     }
@@ -134,6 +216,8 @@ export type ServerMessage =
   | { type: 'player'; player: PlayerDTO }
   | { type: 'chat'; message: ChatMessageDTO }
   | { type: 'completed'; event: CompletedEvent }
+  | { type: 'map'; map: MapDTO }
+  | { type: 'reports'; reports: BattleReportDTO[] }
   | { type: 'result'; reqId: string; ok: true; gained?: Partial<Resources> }
   | { type: 'result'; reqId: string; ok: false; code: string; message: string }
   | { type: 'error'; code: string; message: string };
@@ -149,6 +233,9 @@ export const EdgeRequestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('claimQuest'), reqId, questId: z.string().min(1).max(40) }),
   z.object({ action: z.literal('research'), reqId, tech: z.enum(TECH_IDS) }),
   z.object({ action: z.literal('train'), reqId, unit: z.enum(UNIT_TYPES), count: z.number().int().min(1).max(1000) }),
+  z.object({ action: z.literal('march'), reqId, ...marchTarget }),
+  z.object({ action: z.literal('map') }),
+  z.object({ action: z.literal('reports') }),
   z.object({
     action: z.literal('chat'),
     reqId,
@@ -167,8 +254,10 @@ export interface EdgeState {
 }
 
 export type EdgeResponse =
-  | ({ ok: true; action: 'bootstrap'; world: WorldDTO; events: GameEventDTO[]; chat: ChatMessageDTO[] } & EdgeState)
-  | ({ ok: true; action: 'sync' | 'upgrade' | 'collect' | 'claimQuest' | 'research' | 'train'; gained?: Partial<Resources> } & EdgeState)
+  | ({ ok: true; action: 'bootstrap'; world: WorldDTO; map: MapDTO; events: GameEventDTO[]; chat: ChatMessageDTO[] } & EdgeState)
+  | ({ ok: true; action: 'sync' | 'upgrade' | 'collect' | 'claimQuest' | 'research' | 'train' | 'march'; gained?: Partial<Resources> } & EdgeState)
+  | ({ ok: true; action: 'map'; map: MapDTO } & EdgeState)
+  | ({ ok: true; action: 'reports'; reports: BattleReportDTO[] } & EdgeState)
   | { ok: true; action: 'chat'; message: ChatMessageDTO }
   | ({ ok: false; code: string; message: string } & Partial<EdgeState>);
 

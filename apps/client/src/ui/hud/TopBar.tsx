@@ -87,7 +87,7 @@ export function ResourceBar() {
         </button>
       </div>
       <div className={s.iconBtns}>
-        <button className={s.roundBtn} onClick={() => setScreen('messages')} aria-label="Mensajes" title="Mensajes">
+        <button className={s.roundBtn} onClick={() => useGame.getState().openPanel({ kind: 'reports' })} aria-label="Informes de batalla" title="Informes de batalla">
           <MailIcon size={26} />
         </button>
         <button className={s.roundBtn} onClick={() => openPanel({ kind: 'notifications' })} aria-label="Notificaciones" title="Notificaciones">

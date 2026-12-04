@@ -269,3 +269,6 @@
   .actionDisc svg { width: 28px; height: 28px; }
   .actionLabel { font-size: 11px; margin-top: -6px; }
 }
+.incomingAlert { padding: 8px 12px; border-radius: 8px; border: 1px solid #e0604c; background: linear-gradient(180deg, rgba(150,30,18,.95), rgba(90,14,8,.95));
+  color: #ffe1d8; font-weight: 700; cursor: pointer; text-align: left; animation: pulseRed 1.6s ease-in-out infinite; }
+@keyframes pulseRed { 50% { box-shadow: 0 0 14px rgba(255,80,60,.7); } }

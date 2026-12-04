@@ -1,9 +1,12 @@
 import type {
+  BattleReportDTO,
   ChatChannel,
   CityState,
   GameEventKind,
   KingdomKind,
   Resources,
+  TargetKind,
+  TroopCounts,
 } from '@imperium/shared';
 
 /**
@@ -78,13 +81,86 @@ export type LedgerReason =
   | 'research_start'
   | 'research_complete'
   | 'train_start'
-  | 'train_complete';
+  | 'train_complete'
+  | 'march_start'
+  | 'march_return'
+  | 'raid_loss';
 
 export interface LedgerEntry {
   requestId: string | null;
   reason: LedgerReason;
-  delta: Partial<Resources> & { building?: string; level?: number; tech?: string; unit?: string; count?: number };
+  delta: Partial<Resources> & {
+    building?: string;
+    level?: number;
+    tech?: string;
+    unit?: string;
+    count?: number;
+    troops?: TroopCounts;
+    march?: string;
+  };
   balanceAfter: Resources;
+}
+
+export type MarchState = 'outbound' | 'returning' | 'done';
+
+export interface MarchRecord {
+  id: string;
+  playerId: string;
+  cityId: string;
+  attackerName: string;
+  targetKind: TargetKind;
+  targetId: string;
+  /** Dueño de la ciudad atacada (null para campamentos). */
+  targetPlayerId: string | null;
+  targetName: string;
+  targetX: number;
+  targetY: number;
+  troops: TroopCounts;
+  loot: Partial<Resources>;
+  state: MarchState;
+  departAt: number;
+  arriveAt: number;
+  returnAt: number;
+}
+
+export interface CampRecord {
+  id: string;
+  name: string;
+  level: number;
+  x: number;
+  y: number;
+  defeatedUntil: number | null;
+}
+
+export interface ReportRecord {
+  id: string;
+  marchId: string;
+  attackerId: string;
+  defenderId: string | null;
+  at: number;
+  data: Omit<BattleReportDTO, 'id' | 'role' | 'at'>;
+}
+
+export interface MapCityRecord {
+  playerId: string;
+  name: string;
+  kingdomId: string | null;
+  castleLevel: number;
+}
+
+/**
+ * Cambios de guerra que se aplican en la MISMA transacción que la ciudad:
+ * así una marcha no puede resolverse dos veces ni un campamento saquearse
+ * por duplicado. Si una condición no se cumple, el commit falla con
+ * VersionConflictError y el servidor vuelve a leer el estado.
+ */
+export interface WarEffects {
+  marchInsert?: MarchRecord;
+  /** Cambio de estado protegido: solo se aplica si la marcha sigue en `from`. */
+  marchTransition?: { id: string; from: 'outbound' | 'returning'; to: MarchState; troops: TroopCounts; loot: Partial<Resources> };
+  reports?: ReportRecord[];
+  /** Solo se aplica si el campamento no estaba ya saqueado en `at`. */
+  campDefeat?: { id: string; until: number; at: number };
 }
 
 export interface NewPlayerInput {
@@ -117,6 +193,7 @@ export interface CommitInput {
   gemsDelta?: number;
   /** Misión reclamada en esta operación (falla con DuplicateRequestError si ya lo estaba). */
   questId?: string;
+  effects?: WarEffects;
 }
 
 export interface GameRepository {
@@ -138,4 +215,14 @@ export interface GameRepository {
   hasRequest(playerId: string, requestId: string): Promise<boolean>;
   /** Mensajes enviados por un jugador desde `since` (límite de frecuencia sin estado). */
   countChatSince(senderId: string, since: number): Promise<number>;
+
+  // ── Guerra ───────────────────────────────────────────────────────────
+  /** Marchas vencidas en las que participa el jugador (propias o contra su ciudad). */
+  listDueMarches(playerId: string, now: number): Promise<MarchRecord[]>;
+  /** Marchas propias activas y ataques en camino contra el jugador. */
+  listActiveMarches(playerId: string): Promise<{ own: MarchRecord[]; incoming: MarchRecord[] }>;
+  listCamps(): Promise<CampRecord[]>;
+  getCamp(id: string): Promise<CampRecord | null>;
+  listMapCities(): Promise<MapCityRecord[]>;
+  listReports(playerId: string, limit: number): Promise<ReportRecord[]>;
 }

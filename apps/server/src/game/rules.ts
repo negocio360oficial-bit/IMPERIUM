@@ -29,6 +29,8 @@ import {
   type BuildingType,
   type ChatMessageDTO,
   type CityDTO,
+  type IncomingDTO,
+  type MarchDTO,
   type CompletedEvent,
   type TechId,
   type UnitType,
@@ -225,7 +227,12 @@ export function claimQuest(city: CityState, claimed: readonly string[], questId:
   return { city: next, ledger, gained, xp: quest.reward.xp ?? 0, gems: quest.reward.gems ?? 0, questId: quest.id };
 }
 
-export function toCityDTO(city: CityState, now: number, opts: RuleOptions & { vipLevel: number }): CityDTO {
+export function toCityDTO(
+  city: CityState,
+  now: number,
+  opts: RuleOptions & { vipLevel: number },
+  war: { marches: MarchDTO[]; incoming: IncomingDTO[] } = { marches: [], incoming: [] },
+): CityDTO {
   const view = settleResources(city, now, opts.gameSpeed);
   const perHour = (r: Resources) => Object.fromEntries(RESOURCE_KEYS.map((k) => [k, Math.round(r[k] * opts.gameSpeed)])) as Resources;
   const { playerId: _omit, ...rest } = view;
@@ -239,6 +246,8 @@ export function toCityDTO(city: CityState, now: number, opts: RuleOptions & { vi
     upkeepPerHour: Math.round(troopUpkeep(view.troops, view.research) * opts.gameSpeed),
     defense: cityDefense({ wall: view.buildings.wall.level, watchtower: view.buildings.watchtower.level }, view.troops, view.research),
     attack: armyAttack(view.troops, view.research),
+    marches: war.marches,
+    incoming: war.incoming,
   };
 }
 

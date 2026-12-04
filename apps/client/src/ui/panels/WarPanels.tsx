@@ -1,0 +1,200 @@
+import { useEffect, useState } from 'react';
+import {
+  MARCH_SLOTS,
+  RESOURCE_LABELS,
+  UNITS,
+  UNIT_TYPES,
+  armyAttack,
+  campDefense,
+  campTroops,
+  carryCapacity,
+  emptyTroops,
+  marchTimeSec,
+  resolveBattle,
+  totalTroops,
+  type BattleReportDTO,
+  type TargetKind,
+  type TroopCounts,
+} from '@imperium/shared';
+import { gameClient } from '../../net/gameClient';
+import { useGame } from '../../state/gameStore';
+import { fmt, fmtDuration } from '../format';
+import { RESOURCE_ICONS, ScrollIcon, SwordIcon } from '../icons';
+import { troopsText } from '../world/MarchList';
+import { useTarget } from '../world/WorldMap';
+import { Modal } from './Modal';
+import p from './panels.module.css';
+
+const close = () => useGame.getState().openPanel(null);
+const lossText = (n: number) => (n === 0 ? 'sin bajas' : n === 1 ? 'con 1 baja' : `con unas ${fmt(n)} bajas`);
+
+export function AttackPanel({ targetKind, targetId }: { targetKind: TargetKind; targetId: string }) {
+  const city = useGame((st) => st.city)!;
+  const speed = useGame((st) => st.world!.gameSpeed);
+  const online = useGame((st) => st.status === 'online');
+  const target = useTarget(targetKind, targetId);
+  const [troops, setTroops] = useState<TroopCounts>(emptyTroops());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!target) {
+    return (
+      <Modal title="Atacar" onClose={close}>
+        <p className={p.empty}>Ese objetivo ya no está en el mapa.</p>
+      </Modal>
+    );
+  }
+
+  const sent = Object.fromEntries(UNIT_TYPES.map((u) => [u, Math.min(troops[u], city.troops[u])])) as TroopCounts;
+  const total = totalTroops(sent);
+  const sec = total > 0 ? marchTimeSec(sent, target.distance, speed) : 0;
+  const attack = armyAttack(sent, city.research);
+  // Los campamentos son públicos: se puede prever el resultado con la misma regla que el servidor.
+  const forecast = target.camp && total > 0
+    ? resolveBattle({ troops: sent, research: city.research }, { troops: campTroops(target.camp.level), wall: 0, watchtower: 0, kind: 'camp' })
+    : null;
+  const slotsFull = city.marches.length >= MARCH_SLOTS;
+
+  async function send() {
+    setBusy(true);
+    setError(null);
+    const r = await gameClient.march(targetKind, targetId, sent, target!.name);
+    setBusy(false);
+    if (r.ok) close();
+    else setError(r.message);
+  }
+
+  return (
+    <Modal title={`Atacar: ${target.name}`} onClose={close} icon={<SwordIcon size={30} />}>
+      {UNIT_TYPES.map((u) => {
+        const home = city.troops[u];
+        return (
+          <div key={u} className={`${p.row} ${home === 0 ? p.dim : ''}`}>
+            <div className={p.grow}>
+              <b>{UNITS[u].plural}</b> <span className={`${p.tag} ${p.ready}`}>{fmt(home)} en casa</span>
+              <div className={p.trainForm}>
+                <input
+                  type="range"
+                  min={0}
+                  max={home}
+                  value={sent[u]}
+                  disabled={home === 0}
+                  onChange={(e) => setTroops({ ...troops, [u]: Number(e.target.value) })}
+                  aria-label={`${UNITS[u].plural} a enviar`}
+                />
+                <input
+                  type="number"
+                  min={0}
+                  max={home}
+                  value={sent[u]}
+                  disabled={home === 0}
+                  className={p.countInput}
+                  onChange={(e) => setTroops({ ...troops, [u]: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
+                />
+                <button className="btn btn-secondary" disabled={home === 0} onClick={() => setTroops({ ...troops, [u]: home })}>
+                  Todos
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+      <div className={p.stats}>
+        <div className={p.stat}><small>Ataque</small><b>{fmt(attack)}</b></div>
+        <div className={p.stat}><small>Defensa enemiga</small><b>{target.camp ? fmt(campDefense(target.camp.level)) : 'Desconocida'}</b></div>
+        <div className={p.stat}><small>Viaje (ida)</small><b>{total > 0 ? fmtDuration(sec * 1000) : '—'}</b></div>
+        <div className={p.stat}><small>Capacidad de carga</small><b>{fmt(carryCapacity(sent))}</b></div>
+      </div>
+      {forecast && (
+        <p className={forecast.win ? p.ok : p.err}>
+          {forecast.win
+            ? `Previsión: victoria, ${lossText(totalTroops(forecast.attackerLost))}.`
+            : 'Previsión: derrota. Perderías todas las tropas enviadas.'}
+          {target.camp && target.camp.respawnAt && target.camp.respawnAt > Date.now() ? ' (Ahora está saqueado: sin botín si llegas antes de que se rearme.)' : ''}
+        </p>
+      )}
+      {target.city && (
+        <p className={p.info}>
+          La defensa de otra ciudad es secreta (muralla, torre, tropas e investigaciones). Si ganas te llevas el 25 % de lo que su Almacén no
+          protege, hasta lo que puedan cargar tus tropas. Si pierdes, pierdes todas las tropas enviadas.
+        </p>
+      )}
+      <p className={p.desc}>Las tropas que salen no defienden tu ciudad ni consumen comida hasta que vuelven.</p>
+      <div className={p.footer}>
+        <span className={p.msg}>{error ?? (slotsFull ? `Ya tienes ${MARCH_SLOTS} marchas fuera.` : '')}</span>
+        <button className="btn btn-green" disabled={total === 0 || busy || !online || slotsFull} onClick={send}>
+          <SwordIcon size={18} /> {busy ? 'Enviando…' : 'Enviar tropas'}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function LootLine({ loot }: { loot: BattleReportDTO['loot'] }) {
+  const keys = (Object.keys(loot) as (keyof typeof loot)[]).filter((k) => (loot[k] ?? 0) > 0);
+  if (keys.length === 0) return <span className={p.desc}>Sin botín.</span>;
+  return (
+    <div className={p.costs}>
+      {keys.map((k) => {
+        const I = RESOURCE_ICONS[k];
+        return (
+          <span key={k} className={`${p.cost} ${p.small}`} title={RESOURCE_LABELS[k]}>
+            <I size={18} /> {fmt(loot[k]!)}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+export function ReportsPanel() {
+  const reports = useGame((st) => st.reports);
+  const warSeq = useGame((st) => st.warSeq);
+  const [open, setOpen] = useState<string | null>(null);
+  useEffect(() => {
+    void gameClient.loadReports();
+  }, [warSeq]);
+
+  return (
+    <Modal title="Informes de batalla" onClose={close} icon={<ScrollIcon size={30} />} wide>
+      {reports === null && <p className={p.empty}>Cargando…</p>}
+      {reports?.length === 0 && <p className={p.empty}>Todavía no hay batallas. Ataca un campamento desde el mapa.</p>}
+      {reports?.map((r) => {
+        const good = r.role === 'attacker' ? r.win : !r.win;
+        const title =
+          r.role === 'attacker'
+            ? `${r.win ? 'Victoria' : 'Derrota'} contra ${r.defenderName}`
+            : `${r.win ? 'Saqueado por' : 'Defensa contra'} ${r.attackerName}`;
+        return (
+          <div key={r.id} className={p.row} style={{ alignItems: 'flex-start' }}>
+            <div className={p.grow}>
+              <button className={p.reportHead} onClick={() => setOpen(open === r.id ? null : r.id)}>
+                <span className={`${p.tag} ${good ? p.ready : p.locked}`}>{good ? '✔' : '✖'}</span> <b>{title}</b>
+                <span className={p.desc}> · {new Date(r.at).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' })}</span>
+              </button>
+              <div className={p.desc}>
+                Ataque {fmt(r.attackPower)} contra defensa {fmt(r.defensePower)}.
+              </div>
+              <LootLine loot={r.loot} />
+              {open === r.id && (
+                <div className={p.stats}>
+                  <div className={p.stat}><small>{r.attackerName}: enviadas</small><b>{troopsText(r.attackerSent)}</b></div>
+                  <div className={p.stat}><small>{r.attackerName}: bajas</small><b>{troopsText(r.attackerLost)}</b></div>
+                  <div className={p.stat}><small>{r.defenderName}: tropas</small><b>{troopsText(r.defenderTroops)}</b></div>
+                  <div className={p.stat}><small>{r.defenderName}: bajas</small><b>{troopsText(r.defenderLost)}</b></div>
+                  {r.kind === 'city' && (
+                    <div className={p.stat}><small>Muralla · Torre</small><b>Nv. {r.wall} · Nv. {r.watchtower}</b></div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+      <p className={p.info}>
+        Cada batalla se resuelve una sola vez en el servidor, en una ronda: ataque total contra defensa total (muralla, torre y tropas). Gana
+        quien tenga más; en empate gana el defensor.
+      </p>
+    </Modal>
+  );
+}

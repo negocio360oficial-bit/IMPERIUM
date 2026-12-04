@@ -2,6 +2,7 @@ import { useGame } from '../../state/gameStore';
 import { BuildingPanel } from './BuildingPanel';
 import { BuildList } from './BuildList';
 import { ArmyPanel, ResearchPanel } from './MilitaryPanels';
+import { AttackPanel, ReportsPanel } from './WarPanels';
 import { ProfilePanel, QuestsPanel } from './ProgressPanels';
 import { EventsModal, NotificationsPanel, ResourcePanel, SettingsPanel } from './MiscPanels';
 
@@ -32,5 +33,9 @@ export function PanelHost() {
       return <ResearchPanel />;
     case 'army':
       return <ArmyPanel />;
+    case 'attack':
+      return <AttackPanel key={panel.targetId} targetKind={panel.targetKind} targetId={panel.targetId} />;
+    case 'reports':
+      return <ReportsPanel />;
   }
 }

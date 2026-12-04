@@ -32,6 +32,7 @@ import {
   startTraining,
 } from '../game/rules.js';
 import { WORLD_NAME } from '../world/worldData.js';
+import { buildMap, listReports, processWar, startMarch, warView } from '../game/war.js';
 
 /**
  * Lógica HTTP del servidor autoritativo sin estado (Supabase Edge Function).
@@ -182,8 +183,16 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
       return json(200, { ok: true, action: 'chat', message: toChatDTO(rec) });
     }
 
-    // ── Estado de la ciudad (con reintento ante conflicto de versión) ─
+    // ── Marchas vencidas (propias y ataques contra esta ciudad) ──────
     const completed: EdgeState['completed'] = [];
+    const war = await processWar(repo, player.id, now(), opts);
+    completed.push(...war.completed);
+    if (war.touched.size > 0 || war.completed.length > 0) {
+      city = (await repo.getCityByPlayer(player.id)) ?? city;
+      player = (await repo.getPlayer(player.id)) ?? player;
+    }
+
+    // ── Estado de la ciudad (con reintento ante conflicto de versión) ─
     let xpGained = 0;
     let gemsGained = 0;
     let gained: Partial<Resources> | undefined;
@@ -218,6 +227,12 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
         if (body.action === 'train' && !(await repo.hasRequest(player.id, body.reqId))) {
           const r = startTraining(working, body.unit, body.count, body.reqId, t, opts);
           const v = await repo.commitCity({ city: r.city, expectedVersion: working.version, ledger: r.ledger, xpDelta: 0 });
+          city = { ...r.city, version: v };
+        }
+        if (body.action === 'march' && !(await repo.hasRequest(player.id, body.reqId))) {
+          const target = { kind: body.targetKind, id: body.targetId };
+          const r = await startMarch(repo, working, player, target, body.troops, body.reqId, t, opts);
+          const v = await repo.commitCity({ city: r.city, expectedVersion: working.version, ledger: r.ledger, xpDelta: 0, effects: { marchInsert: r.march } });
           city = { ...r.city, version: v };
         }
         if (body.action === 'claimQuest' && !(await repo.hasRequest(player.id, body.reqId))) {
@@ -260,7 +275,7 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
     const state: EdgeState = {
       serverTime: now(),
       player: toPlayerDTO(player, city!, own ? { id: own.id, name: own.name, color: own.color } : null, alliance),
-      city: toCityDTO(city!, now(), { ...opts, vipLevel: player.vipLevel }),
+      city: toCityDTO(city!, now(), { ...opts, vipLevel: player.vipLevel }, await warView(repo, player.id)),
       completed,
     };
 
@@ -275,10 +290,13 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
         action: 'bootstrap',
         ...state,
         world: { name: WORLD_NAME, gameSpeed: deps.gameSpeed, kingdoms: kingdoms.map((k) => toKingdomDTO(k, player!.id)) },
+        map: await buildMap(repo, player.id),
         events: events.map(toEventDTO),
         chat: [...world, ...ally].sort((a, b) => a.at - b.at).map(toChatDTO),
       });
     }
+    if (body.action === 'map') return json(200, { ok: true, action: 'map', ...state, map: await buildMap(repo, player.id) });
+    if (body.action === 'reports') return json(200, { ok: true, action: 'reports', ...state, reports: await listReports(repo, player.id) });
     return json(200, { ok: true, action: body.action, ...state, ...(gained ? { gained } : {}) });
   } catch (e) {
     if (e instanceof GameError) {
@@ -287,7 +305,7 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
       try {
         const p = await repo.getPlayer(identity.userId);
         const c = p ? await repo.getCityByPlayer(p.id) : null;
-        if (p && c) extra = { serverTime: now(), city: toCityDTO(c, now(), { ...opts, vipLevel: p.vipLevel }) };
+        if (p && c) extra = { serverTime: now(), city: toCityDTO(c, now(), { ...opts, vipLevel: p.vipLevel }, await warView(repo, p.id)) };
       } catch {
         /* sin estado adicional */
       }
