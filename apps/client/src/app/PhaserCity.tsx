@@ -21,6 +21,7 @@ export function PhaserCity() {
       render: { antialias: true, powerPreference: 'high-performance' },
       fps: { target: 60 },
       scene: [CityScene],
+      input: { activePointers: 3 },
       banner: false,
     });
     game.registry.set('resourceIcons', resourceIconUrls());
