@@ -11,8 +11,11 @@ import {
   emptyTroops,
   findIntercept,
   marchTimeSec,
-  resolveBattle,
+  siegeRoundMs,
+  simulateSiege,
+  armyStrength,
   totalTroops,
+  type MarchMission,
   type BattleReportDTO,
   type TargetKind,
   type TroopCounts,
@@ -30,7 +33,8 @@ import p from './panels.module.css';
 const close = () => useGame.getState().openPanel(null);
 const lossText = (n: number) => (n === 0 ? 'sin bajas' : n === 1 ? 'con 1 baja' : `con unas ${fmt(n)} bajas`);
 
-export function AttackPanel({ targetKind, targetId }: { targetKind: TargetKind; targetId: string }) {
+export function AttackPanel({ targetKind, targetId, mission = 'attack' }: { targetKind: TargetKind; targetId: string; mission?: MarchMission }) {
+  const support = mission === 'support';
   const city = useGame((st) => st.city)!;
   const speed = useGame((st) => st.world!.gameSpeed);
   const online = useGame((st) => st.status === 'online');
@@ -54,23 +58,33 @@ export function AttackPanel({ targetKind, targetId }: { targetKind: TargetKind; 
   const sec = target.march ? (intercept ? (intercept.at - now) / 1000 : 0) : total > 0 ? marchTimeSec(sent, target.distance, speed) : 0;
   const tooLate = !!target.march && total > 0 && !intercept;
   const attack = armyAttack(sent, city.research);
-  // Los campamentos son públicos: se puede prever el resultado con la misma regla que el servidor.
-  const forecast = target.camp && total > 0
-    ? resolveBattle({ troops: sent, research: city.research }, { troops: campTroops(target.camp.level), wall: 0, watchtower: 0, kind: 'camp' })
-    : null;
+  // Los campamentos son públicos: se puede prever la batalla con la misma simulación por rondas que el servidor.
+  const forecast =
+    target.camp && total > 0
+      ? simulateSiege({
+          startAt: 0,
+          roundMs: siegeRoundMs(speed),
+          armies: [{ id: 'me', side: 'attack', joinAt: 0, troops: sent, research: city.research }],
+          garrison: campTroops(target.camp.level),
+          wall: 0,
+          watchtower: 0,
+          until: Infinity,
+        })
+      : null;
+  const forecastLost = forecast ? totalTroops(sent) - Math.round(totalTroops(sent) * (forecast.alive.me ?? 0)) : 0;
   const slotsFull = city.marches.length >= MARCH_SLOTS;
 
   async function send() {
     setBusy(true);
     setError(null);
-    const r = await gameClient.march(targetKind, targetId, sent, target!.name);
+    const r = await gameClient.march(targetKind, targetId, sent, target!.name, mission);
     setBusy(false);
     if (r.ok) close();
     else setError(r.message);
   }
 
   return (
-    <Modal title={`${target.march ? "Emboscar" : "Atacar"}: ${target.name}`} onClose={close} icon={<SwordIcon size={30} />}>
+    <Modal title={`${support ? 'Reforzar' : target.march ? 'Emboscar' : 'Atacar'}: ${target.name}`} onClose={close} icon={<SwordIcon size={30} />}>
       {UNIT_TYPES.map((u) => {
         const home = city.troops[u];
         return (
@@ -105,16 +119,16 @@ export function AttackPanel({ targetKind, targetId }: { targetKind: TargetKind; 
         );
       })}
       <div className={p.stats}>
-        <div className={p.stat}><small>Ataque</small><b>{fmt(attack)}</b></div>
+        <div className={p.stat}><small>{support ? 'Defensa aportada' : 'Ataque'}</small><b>{fmt(support ? armyStrength('defense', sent, city.research) : attack)}</b></div>
         <div className={p.stat}><small>{target.march ? 'Tropas enemigas' : 'Defensa enemiga'}</small><b>{target.camp ? fmt(campDefense(target.camp.level)) : target.march ? `~${fmt(target.march.size)}` : 'Desconocida'}</b></div>
         <div className={p.stat}><small>{target.march ? 'Lo alcanzas en' : 'Viaje (ida)'}</small><b>{total > 0 && !tooLate ? fmtDuration(sec * 1000) : '—'}</b></div>
         <div className={p.stat}><small>Capacidad de carga</small><b>{fmt(carryCapacity(sent))}</b></div>
       </div>
       {forecast && (
-        <p className={forecast.win ? p.ok : p.err}>
-          {forecast.win
-            ? `Previsión: victoria, ${lossText(totalTroops(forecast.attackerLost))}.`
-            : 'Previsión: derrota. Perderías todas las tropas enviadas.'}
+        <p className={forecast.winner === 'attack' ? p.ok : p.err}>
+          {forecast.winner === 'attack'
+            ? `Previsión: victoria en ${forecast.rounds.length} rondas (${fmtDuration(forecast.rounds.length * siegeRoundMs(speed))}), ${lossText(forecastLost)}.`
+            : `Previsión: derrota tras ${forecast.rounds.length} rondas. Los supervivientes se retirarían (${lossText(forecastLost)}).`}
           {target.camp && target.camp.respawnAt && target.camp.respawnAt > Date.now() ? ' (Ahora está saqueado: sin botín si llegas antes de que se rearme.)' : ''}
         </p>
       )}
@@ -127,17 +141,24 @@ export function AttackPanel({ targetKind, targetId }: { targetKind: TargetKind; 
               : 'Elige tropas para calcular dónde lo alcanzas. La caballería es la más rápida.'}
         </p>
       )}
-      {target.city && (
+      {target.city && !support && (
         <p className={p.info}>
-          La defensa de otra ciudad es secreta (muralla, torre, tropas e investigaciones). Si ganas te llevas el 25 % de lo que su Almacén no
-          protege, hasta lo que puedan cargar tus tropas. Si pierdes, pierdes todas las tropas enviadas.
+          La batalla dura varias rondas (30 s de juego cada una) y otros ejércitos pueden unirse a cualquiera de los dos bandos. La defensa de
+          otra ciudad es secreta. Si ganáis, os repartís el 25 % de lo que su Almacén no protege según lo que pueda cargar cada ejército; si
+          perdéis, los supervivientes se retiran.
+        </p>
+      )}
+      {support && (
+        <p className={p.info}>
+          Tus tropas defenderán esta ciudad junto a su guarnición. Esperan allí hasta 30 minutos de juego por si la atacan; si llega una
+          batalla, combaten en el bando defensor hasta que termine. Después vuelven a casa con los supervivientes. No pueden saquear.
         </p>
       )}
       <p className={p.desc}>Las tropas que salen no defienden tu ciudad ni consumen comida hasta que vuelven.</p>
       <div className={p.footer}>
         <span className={p.msg}>{error ?? (slotsFull ? `Ya tienes ${MARCH_SLOTS} marchas fuera.` : '')}</span>
         <button className="btn btn-green" disabled={total === 0 || busy || !online || slotsFull || tooLate} onClick={send}>
-          <SwordIcon size={18} /> {busy ? 'Enviando…' : 'Enviar tropas'}
+          <SwordIcon size={18} /> {busy ? 'Enviando…' : support ? 'Enviar refuerzos' : 'Enviar tropas'}
         </button>
       </div>
     </Modal>

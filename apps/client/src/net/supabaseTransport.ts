@@ -6,6 +6,8 @@ import {
   type EdgeRequest,
   type EdgeResponse,
   type EdgeState,
+  type MarchMission,
+  type SpeedupMode,
   type TargetKind,
   type TechId,
   type TroopCounts,
@@ -116,8 +118,12 @@ export class SupabaseTransport implements GameTransport {
       ...city.marches.map((m) => (m.state === 'outbound' ? m.arriveAt : m.returnAt)),
       ...city.incoming.map((m) => m.arriveAt),
     ].filter((v): v is number => !!v);
-    if (ends.length === 0) return;
-    const next = Math.min(...ends) - (Date.now() + clockOffset);
+    const now = Date.now() + clockOffset;
+    // Batallas en curso (ejércitos que ya llegaron): se consulta cada 10 s hasta que terminen.
+    const fighting = ends.some((t) => t <= now);
+    const future = ends.filter((t) => t > now);
+    if (future.length === 0 && !fighting) return;
+    const next = Math.min(future.length ? Math.min(...future) - now : Infinity, fighting ? 10_000 : Infinity);
     this.syncTimer = window.setTimeout(() => void this.sync(), Math.max(300, next + 400));
   }
 
@@ -180,8 +186,12 @@ export class SupabaseTransport implements GameTransport {
     return this.act({ action: 'train', reqId: crypto.randomUUID(), unit, count });
   }
 
-  march(targetKind: TargetKind, targetId: string, troops: TroopCounts): Promise<Result> {
-    return this.act({ action: 'march', reqId: crypto.randomUUID(), targetKind, targetId, troops });
+  march(targetKind: TargetKind, targetId: string, troops: TroopCounts, mission: MarchMission): Promise<Result> {
+    return this.act({ action: 'march', reqId: crypto.randomUUID(), targetKind, targetId, troops, mission });
+  }
+
+  speedup(marchId: string, mode: SpeedupMode): Promise<Result> {
+    return this.act({ action: 'speedup', reqId: crypto.randomUUID(), marchId, mode });
   }
 
   loadMap(): Promise<Result> {

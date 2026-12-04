@@ -3,6 +3,7 @@ import {
   BUILDING_TYPES,
   RESOURCE_KEYS,
   isBuildingType,
+  type BuildingType,
   isTechId,
   normalizeResearch,
   normalizeTraining,
@@ -14,6 +15,7 @@ import {
 } from '@imperium/shared';
 import {
   DuplicateRequestError,
+  InsufficientGemsError,
   NameTakenError,
   VersionConflictError,
   type ChatRecord,
@@ -24,6 +26,7 @@ import {
   type KingdomRecord,
   type MapCityRecord,
   type MarchRecord,
+  type MarchTransition,
   type NewPlayerInput,
   type PlayerRecord,
   type RecentBattleRecord,
@@ -132,6 +135,7 @@ function toMarch(r: Record<string, any>): MarchRecord {
     cityId: String(r.city_id),
     attackerName: String(r.attacker_name),
     targetKind: r.target_kind === 'city' ? 'city' : r.target_kind === 'march' ? 'march' : 'camp',
+    mission: r.mission === 'support' ? 'support' : 'attack',
     targetId: String(r.target_id),
     targetPlayerId: r.target_player_id ?? null,
     targetName: String(r.target_name),
@@ -157,13 +161,23 @@ function marchPayload(m: MarchRecord) {
   return { ...m, departAt: iso(m.departAt), arriveAt: iso(m.arriveAt), returnAt: iso(m.returnAt) };
 }
 
+function transitionPayload(t: MarchTransition) {
+  return {
+    ...t,
+    returnAt: t.returnAt ? iso(t.returnAt) : null,
+    departAt: t.departAt ? iso(t.departAt) : null,
+    arriveAt: t.arriveAt ? iso(t.arriveAt) : null,
+  };
+}
+
 function effectsPayload(e: WarEffects | undefined) {
   if (!e) return null;
   return {
     marchInsert: e.marchInsert ? marchPayload(e.marchInsert) : null,
-    marchTransition: e.marchTransition ?? null,
-    extraTransitions: e.extraTransitions ?? [],
+    marchTransition: e.marchTransition ? transitionPayload(e.marchTransition) : null,
+    extraTransitions: (e.extraTransitions ?? []).map(transitionPayload),
     reports: (e.reports ?? []).map((r) => ({ ...r, at: iso(r.at) })),
+    xpGrants: e.xpGrants ?? [],
     campDefeat: e.campDefeat ? { id: e.campDefeat.id, until: iso(e.campDefeat.until), at: iso(e.campDefeat.at) } : null,
   };
 }
@@ -274,6 +288,7 @@ export class SupabaseRepository implements GameRepository {
     });
     if (error) {
       if (error.message.includes('version_conflict')) throw new VersionConflictError();
+      if (error.message.includes('insufficient_gems')) throw new InsufficientGemsError();
       if (error.code === '23505') throw new DuplicateRequestError();
       fail('commitCity', error);
     }
@@ -435,13 +450,13 @@ export class SupabaseRepository implements GameRepository {
     const { data, error } = await this.db
       .from('cities')
       .select('player_id, players!inner(display_name, kingdom_id), city_buildings(level, building_type)')
-      .eq('city_buildings.building_type', 'castle')
       .limit(1000);
     if (error) fail('listMapCities', error);
     return (data ?? []).map((r: Record<string, any>) => {
       const p = Array.isArray(r.players) ? r.players[0] : r.players;
-      const castle = (r.city_buildings ?? [])[0];
-      return { playerId: String(r.player_id), name: String(p?.display_name ?? ''), kingdomId: p?.kingdom_id ?? null, castleLevel: num(castle?.level) };
+      const levels: Partial<Record<BuildingType, number>> = {};
+      for (const b of (r.city_buildings ?? []) as { building_type: unknown; level: unknown }[]) if (isBuildingType(b.building_type)) levels[b.building_type] = num(b.level);
+      return { playerId: String(r.player_id), name: String(p?.display_name ?? ''), kingdomId: p?.kingdom_id ?? null, castleLevel: levels.castle ?? 0, levels };
     });
   }
 
@@ -454,6 +469,19 @@ export class SupabaseRepository implements GameRepository {
   async listWorldMarches(limit: number): Promise<MarchRecord[]> {
     const { data, error } = await this.db.from('marches').select('*').neq('state', 'done').order('arrive_at').limit(limit);
     if (error) fail('listWorldMarches', error);
+    return (data ?? []).map(toMarch);
+  }
+
+  async listTargetMarches(kind: 'camp' | 'city', targetId: string): Promise<MarchRecord[]> {
+    const { data, error } = await this.db
+      .from('marches')
+      .select('*')
+      .eq('target_kind', kind)
+      .eq('target_id', targetId)
+      .eq('state', 'outbound')
+      .order('arrive_at')
+      .limit(100);
+    if (error) fail('listTargetMarches', error);
     return (data ?? []).map(toMarch);
   }
 
@@ -485,6 +513,7 @@ export class SupabaseRepository implements GameRepository {
         marchId: String(r.march_id),
         attackerId: String(r.attacker_id),
         defenderId: r.defender_id ?? null,
+        participants: toIds(r.participants),
         at: ms(r.at),
         data: r.data,
         x: num(m?.target_x),
@@ -497,7 +526,7 @@ export class SupabaseRepository implements GameRepository {
     const { data, error } = await this.db
       .from('battle_reports')
       .select('*')
-      .or(`attacker_id.eq.${playerId},defender_id.eq.${playerId}`)
+      .or(`attacker_id.eq.${playerId},defender_id.eq.${playerId},participants.cs.{${playerId}}`)
       .order('at', { ascending: false })
       .limit(limit);
     if (error) fail('listReports', error);
@@ -506,10 +535,15 @@ export class SupabaseRepository implements GameRepository {
       marchId: String(r.march_id),
       attackerId: String(r.attacker_id),
       defenderId: r.defender_id ?? null,
+      participants: toIds(r.participants),
       at: ms(r.at),
       data: r.data,
     }));
   }
+}
+
+function toIds(v: unknown): string[] {
+  return Array.isArray(v) ? v.map(String) : [];
 }
 
 function toCamp(r: Record<string, any>): CampRecord {

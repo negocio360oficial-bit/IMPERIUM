@@ -17,7 +17,21 @@ import {
   marchTimeSec,
   UNIT_TYPES as UNITS_ORDER,
   resolveBattle,
+  BUILDING_TYPES,
+  visualTier,
+  type MapCityDTO,
+  returnLegMs,
   settleResources,
+  speedupCost,
+  type SpeedupMode,
+  siegeLosses,
+  siegeRoundMs,
+  simulateSiege,
+  supportHoldMs,
+  type MapSiegeDTO,
+  type MarchMission,
+  type SiegeArmy,
+  type SiegeResult,
   storageCapacity,
   subtractTroops,
   takeLoot,
@@ -36,9 +50,11 @@ import {
   type TargetKind,
   type Tile,
   type TroopCounts,
+  type UnitType,
 } from '@imperium/shared';
 import {
   VersionConflictError,
+  type CampRecord,
   type GameRepository,
   type KingdomRecord,
   type MarchRecord,
@@ -79,100 +95,262 @@ function report(m: MarchRecord, defenderId: string | null, defenderName: string,
     marchId: m.id,
     attackerId: m.playerId,
     defenderId,
+    participants: defenderId ? [m.playerId, defenderId] : [m.playerId],
     at: m.arriveAt,
     data: { ...data, kind: m.targetKind, attackerName: m.attackerName, defenderName },
   };
 }
 
-/** Llegada de una marcha a su objetivo: batalla, botín e informe. */
-async function resolveArrival(repo: GameRepository, m0: MarchRecord, selfId: string, now: number, opts: RuleOptions, out: WarResult) {
-  const mine = (id: string | null) => (id === selfId ? out.completed : undefined);
-  if (m0.targetKind === 'march') return resolveIntercept(repo, m0, selfId, now, opts, out);
-  // Antes de llegar, las emboscadas que le salieron al paso.
-  const m = await settleIntercepts(repo, m0, m0.arriveAt, selfId, now, opts, out);
-  if (!m) return;
+// ── Batallas por rondas (campamentos y ciudades) ─────────────────────────
+interface SiegePlan {
+  kind: 'camp' | 'city';
+  targetId: string;
+  first: MarchRecord;
+  attacks: MarchRecord[];
+  supports: MarchRecord[];
+  garrison: TroopCounts;
+  /** Campamento ocupado (con bandidos) cuando empezó la batalla. */
+  occupied: boolean;
+  campLevel: number;
+  defender: CityState | null;
+  result: SiegeResult;
+}
 
-  if (m.targetKind === 'camp') {
-    const camp = await repo.getCamp(m.targetId);
-    const attacker = await settledCity(repo, m.playerId, now, opts, mine(m.playerId));
-    // Un campamento ya saqueado está vacío: no hay combate ni botín.
-    const occupied = !!camp && (camp.defeatedUntil === null || camp.defeatedUntil <= m.arriveAt);
-    const level = camp?.level ?? 1;
-    const defTroops = occupied ? campTroops(level) : emptyTroops();
-    const battle = resolveBattle({ troops: m.troops, research: attacker.research }, { troops: defTroops, wall: 0, watchtower: 0, kind: 'camp' });
-    const survivors = subtractTroops(m.troops, battle.attackerLost);
-    const loot = battle.win && occupied ? takeLoot(campLoot(level), carryCapacity(survivors)) : {};
+type ResearchCache = Map<string, Promise<CityState | null>>;
+
+function cityOfCached(repo: GameRepository, cache: ResearchCache, playerId: string) {
+  let p = cache.get(playerId);
+  if (!p) {
+    p = repo.getCityByPlayer(playerId);
+    cache.set(playerId, p);
+  }
+  return p;
+}
+
+/**
+ * Calcula la batalla que se libra en un lugar con las marchas que van hacia
+ * él: empieza con el primer atacante que llega y se simula ronda a ronda hasta
+ * `now`. Devuelve null si todavía no ha llegado ningún atacante.
+ */
+async function planSiege(
+  repo: GameRepository,
+  kind: 'camp' | 'city',
+  targetId: string,
+  marches: MarchRecord[],
+  defender: CityState | null,
+  camp: CampRecord | null,
+  now: number,
+  opts: RuleOptions,
+  cache: ResearchCache = new Map(),
+): Promise<SiegePlan | null> {
+  const attacks = marches.filter((m) => m.mission === 'attack').sort((a, b) => a.arriveAt - b.arriveAt);
+  const first = attacks[0];
+  if (!first || first.arriveAt > now) return null;
+  const hold = supportHoldMs(opts.gameSpeed);
+  // Refuerzos que siguen esperando en la ciudad cuando empieza (o llegan durante) la batalla.
+  const supports = kind === 'city' ? marches.filter((m) => m.mission === 'support' && m.arriveAt + hold >= first.arriveAt) : [];
+  const occupied = kind === 'camp' && !!camp && (camp.defeatedUntil === null || camp.defeatedUntil <= first.arriveAt);
+  const campLevel = camp?.level ?? 1;
+  const garrison = kind === 'city' ? (defender?.troops ?? emptyTroops()) : occupied ? campTroops(campLevel) : emptyTroops();
+  const armies: SiegeArmy[] = [];
+  for (const m of [...attacks, ...supports]) {
+    const c = await cityOfCached(repo, cache, m.playerId);
+    armies.push({ id: m.id, side: m.mission === 'attack' ? 'attack' : 'defense', joinAt: m.arriveAt, troops: m.troops, research: c?.research ?? null });
+  }
+  const result = simulateSiege({
+    startAt: first.arriveAt,
+    roundMs: siegeRoundMs(opts.gameSpeed),
+    armies,
+    garrison,
+    garrisonResearch: defender?.research ?? null,
+    wall: defender?.buildings.wall.level ?? 0,
+    watchtower: defender?.buildings.watchtower.level ?? 0,
+    until: now,
+  });
+  return { kind, targetId, first, attacks, supports, garrison, occupied, campLevel, defender, result };
+}
+
+function sumTroops(list: TroopCounts[]): TroopCounts {
+  return list.reduce((a, t) => addTroops(a, t), emptyTroops());
+}
+
+function armyNames(list: MarchRecord[]): string {
+  const names = [...new Set(list.map((m) => m.attackerName))];
+  if (names.length <= 2) return names.join(' y ');
+  return `${names[0]} y ${names.length - 1} más`;
+}
+
+/** Reparte el botín entre los ejércitos vencedores según su capacidad de carga. */
+function splitLoot(pool: Partial<Resources>, caps: number[]): Partial<Resources>[] {
+  const total = caps.reduce((a, c) => a + c, 0);
+  const taken = takeLoot(pool, total);
+  return caps.map((c) => {
+    const out: Partial<Resources> = {};
+    for (const k of LOOT_KEYS) {
+      const v = total > 0 ? Math.floor(((taken[k] ?? 0) * c) / total) : 0;
+      if (v > 0) out[k] = v;
+    }
+    return out;
+  });
+}
+
+/** Cierra una batalla terminada: bajas, botín, vuelta a casa e informe, en UNA transacción. */
+async function settleSiege(repo: GameRepository, plan: SiegePlan, selfId: string, now: number, opts: RuleOptions, out: WarResult) {
+  const r = plan.result;
+  const endAt = r.endAt!;
+  const win = r.winner === 'attack';
+  const atts = plan.attacks.filter((m) => r.joined[m.id] !== undefined);
+  const sups = plan.supports.filter((m) => r.joined[m.id] !== undefined);
+  const lostOf = (m: MarchRecord) => siegeLosses(m.troops, r.alive[m.id] ?? 0);
+  const survivorsOf = (m: MarchRecord) => subtractTroops(m.troops, lostOf(m));
+  // Los bandidos derrotados no se rinden; una guarnición derrotada se refugia con lo que le queda.
+  const garrisonLost = plan.kind === 'camp' && win ? plan.garrison : siegeLosses(plan.garrison, r.alive.garrison ?? 0);
+
+  let pool: Partial<Resources> = {};
+  if (win && plan.kind === 'camp' && plan.occupied) pool = campLoot(plan.campLevel);
+  if (win && plan.kind === 'city' && plan.defender) pool = cityLootable(plan.defender.resources, plan.defender.buildings.warehouse.level);
+  const loots: Partial<Resources>[] = win ? splitLoot(pool, atts.map((m) => carryCapacity(survivorsOf(m)))) : atts.map(() => ({}));
+  const lootTotal: Partial<Resources> = {};
+  for (const l of loots) for (const k of LOOT_KEYS) if (l[k]) lootTotal[k] = (lootTotal[k] ?? 0) + l[k]!;
+
+  const transitions: MarchTransition[] = [...atts, ...sups].map((m) => {
+    const alive = survivorsOf(m);
+    const i = atts.indexOf(m);
+    return {
+      id: m.id,
+      from: 'outbound',
+      to: totalTroops(alive) > 0 ? 'returning' : 'done',
+      troops: alive,
+      loot: i >= 0 ? loots[i]! : {},
+      departAt: endAt,
+      returnAt: endAt + returnLegMs({ ...m, troops: alive }, opts.gameSpeed),
+    };
+  });
+
+  const defenderPlayer = plan.kind === 'city' ? await repo.getPlayer(plan.targetId) : null;
+  const defenderName = plan.kind === 'city' ? (defenderPlayer?.name ?? plan.first.targetName) : plan.first.targetName;
+  const attackerName = armyNames(atts);
+  const participants = [...new Set([...atts.map((m) => m.playerId), ...sups.map((m) => m.playerId), ...(plan.kind === 'city' ? [plan.targetId] : [])])];
+  const rep: ReportRecord = {
+    id: crypto.randomUUID(),
+    marchId: plan.first.id,
+    attackerId: plan.first.playerId,
+    defenderId: plan.kind === 'city' ? plan.targetId : null,
+    participants,
+    at: endAt,
+    data: {
+      kind: plan.kind,
+      attackerName,
+      defenderName,
+      win,
+      attackPower: Math.round(r.attackPeak),
+      defensePower: Math.round(r.defensePeak),
+      attackerSent: sumTroops(atts.map((m) => m.troops)),
+      attackerLost: sumTroops(atts.map(lostOf)),
+      defenderTroops: plan.garrison,
+      defenderLost: garrisonLost,
+      wall: plan.defender?.buildings.wall.level ?? 0,
+      watchtower: plan.defender?.buildings.watchtower.level ?? 0,
+      loot: lootTotal,
+      rounds: r.rounds.length,
+      startAt: plan.first.arriveAt,
+      armies: [...atts, ...sups].map((m) => ({
+        marchId: m.id,
+        playerId: m.playerId,
+        name: m.attackerName,
+        side: m.mission === 'attack' ? ('attack' as const) : ('defense' as const),
+        sent: m.troops,
+        lost: lostOf(m),
+        loot: atts.includes(m) ? loots[atts.indexOf(m)]! : {},
+      })),
+    },
+  };
+  const mine = (id: string) => (id === selfId ? out.completed : undefined);
+
+  if (plan.kind === 'camp') {
+    // Se confirma en la ciudad del primer atacante; los demás reciben su experiencia en la misma transacción.
+    const lead = await settledCity(repo, plan.first.playerId, now, opts, mine(plan.first.playerId));
+    const xp = win && plan.occupied ? campXp(plan.campLevel) : 0;
+    const others = [...new Set(atts.map((m) => m.playerId))].filter((id) => id !== plan.first.playerId);
     await repo.commitCity({
-      city: attacker,
-      expectedVersion: attacker.version,
+      city: lead,
+      expectedVersion: lead.version,
       ledger: [],
-      xpDelta: battle.win && occupied ? campXp(level) : 0,
+      xpDelta: xp,
       effects: {
-        marchTransition: { id: m.id, from: 'outbound', to: totalTroops(survivors) > 0 ? 'returning' : 'done', troops: survivors, loot },
-        reports: [
-          report(m, null, m.targetName, {
-            win: battle.win,
-            attackPower: battle.attackPower,
-            defensePower: battle.defensePower,
-            attackerSent: m.troops,
-            attackerLost: battle.attackerLost,
-            defenderTroops: defTroops,
-            defenderLost: battle.defenderLost,
-            wall: 0,
-            watchtower: 0,
-            loot,
-          }),
-        ],
-        ...(battle.win && occupied ? { campDefeat: { id: m.targetId, until: m.arriveAt + campRespawnMs(opts.gameSpeed), at: m.arriveAt } } : {}),
+        extraTransitions: transitions,
+        reports: [rep],
+        ...(xp ? { xpGrants: others.map((playerId) => ({ playerId, xp })) } : {}),
+        ...(win && plan.occupied ? { campDefeat: { id: plan.targetId, until: endAt + campRespawnMs(opts.gameSpeed), at: plan.first.arriveAt } } : {}),
       },
     });
-    out.touched.add(m.playerId);
-    mine(m.playerId)?.push({ kind: 'battle', role: 'attacker', win: battle.win, target: m.targetName, opponent: m.targetName });
-    return;
+  } else {
+    const def = plan.defender!;
+    const next: CityState = { ...def, resources: { ...def.resources }, troops: subtractTroops(def.troops, garrisonLost) };
+    for (const k of LOOT_KEYS) next.resources[k] -= lootTotal[k] ?? 0;
+    const negLoot: Partial<Resources> = {};
+    for (const k of LOOT_KEYS) if (lootTotal[k]) negLoot[k] = -lootTotal[k]!;
+    await repo.commitCity({
+      city: next,
+      expectedVersion: def.version,
+      ledger: [{ requestId: null, reason: 'raid_loss', delta: { ...negLoot, troops: garrisonLost, march: plan.first.id }, balanceAfter: next.resources }],
+      xpDelta: 0,
+      effects: { extraTransitions: transitions, reports: [rep] },
+    });
   }
 
-  // Ataque a otra ciudad.
-  const defenderId = m.targetPlayerId!;
-  const defender = await settledCity(repo, defenderId, now, opts, mine(defenderId));
-  const attackerCity = await repo.getCityByPlayer(m.playerId);
-  const defenderPlayer = await repo.getPlayer(defenderId);
-  const battle = resolveBattle(
-    { troops: m.troops, research: attackerCity?.research },
-    { troops: defender.troops, research: defender.research, wall: defender.buildings.wall.level, watchtower: defender.buildings.watchtower.level, kind: 'city' },
-  );
-  const survivors = subtractTroops(m.troops, battle.attackerLost);
-  const loot = battle.win ? takeLoot(cityLootable(defender.resources, defender.buildings.warehouse.level), carryCapacity(survivors)) : {};
-  const next: CityState = { ...defender, resources: { ...defender.resources }, troops: subtractTroops(defender.troops, battle.defenderLost) };
-  for (const k of LOOT_KEYS) next.resources[k] -= loot[k] ?? 0;
-  const negLoot: Partial<Resources> = {};
-  for (const k of LOOT_KEYS) if (loot[k]) negLoot[k] = -loot[k]!;
+  for (const id of participants) out.touched.add(id);
+  const target = plan.first.targetName;
+  for (const id of new Set(atts.map((m) => m.playerId))) mine(id)?.push({ kind: 'battle', role: 'attacker', win, target, opponent: defenderName });
+  if (plan.kind === 'city') mine(plan.targetId)?.push({ kind: 'battle', role: 'defender', win, target, opponent: attackerName });
+  for (const id of new Set(sups.map((m) => m.playerId))) {
+    if (id !== plan.targetId) mine(id)?.push({ kind: 'battle', role: 'defender', win, target, opponent: attackerName, support: true });
+  }
+}
+
+/** Un refuerzo que esperó sin que llegara ninguna batalla vuelve a casa. */
+async function releaseSupport(repo: GameRepository, m: MarchRecord, selfId: string, now: number, opts: RuleOptions, out: WarResult) {
+  const city = await settledCity(repo, m.playerId, now, opts, m.playerId === selfId ? out.completed : undefined);
+  const leaveAt = m.arriveAt + supportHoldMs(opts.gameSpeed);
   await repo.commitCity({
-    city: next,
-    expectedVersion: defender.version,
-    ledger: [{ requestId: null, reason: 'raid_loss', delta: { ...negLoot, troops: battle.defenderLost, march: m.id }, balanceAfter: next.resources }],
+    city,
+    expectedVersion: city.version,
+    ledger: [],
     xpDelta: 0,
-    effects: {
-      marchTransition: { id: m.id, from: 'outbound', to: totalTroops(survivors) > 0 ? 'returning' : 'done', troops: survivors, loot },
-      reports: [
-        report(m, defenderId, defenderPlayer?.name ?? m.targetName, {
-          win: battle.win,
-          attackPower: battle.attackPower,
-          defensePower: battle.defensePower,
-          attackerSent: m.troops,
-          attackerLost: battle.attackerLost,
-          defenderTroops: defender.troops,
-          defenderLost: battle.defenderLost,
-          wall: defender.buildings.wall.level,
-          watchtower: defender.buildings.watchtower.level,
-          loot,
-        }),
-      ],
-    },
+    effects: { marchTransition: { id: m.id, from: 'outbound', to: 'returning', troops: m.troops, loot: {}, departAt: leaveAt, returnAt: leaveAt + returnLegMs(m, opts.gameSpeed) } },
   });
-  out.touched.add(defenderId);
-  const name = defenderPlayer?.name ?? m.targetName;
-  mine(m.playerId)?.push({ kind: 'battle', role: 'attacker', win: battle.win, target: m.targetName, opponent: name });
-  mine(defenderId)?.push({ kind: 'battle', role: 'defender', win: battle.win, target: m.targetName, opponent: m.attackerName });
+  out.touched.add(m.playerId);
+}
+
+/**
+ * Resuelve lo que esté vencido en un campamento o una ciudad: emboscadas a
+ * quienes iban hacia allí, refuerzos que se cansaron de esperar y la batalla,
+ * si ya terminó. Devuelve true si cambió algo.
+ */
+async function resolveTarget(repo: GameRepository, kind: 'camp' | 'city', targetId: string, selfId: string, now: number, opts: RuleOptions, out: WarResult): Promise<boolean> {
+  let marches = await repo.listTargetMarches(kind, targetId);
+  let changed = false;
+  for (const m of marches) {
+    if (m.arriveAt > now) continue;
+    const after = await settleIntercepts(repo, m, m.arriveAt, selfId, now, opts, out);
+    if (after !== m) changed = true;
+  }
+  if (changed) marches = await repo.listTargetMarches(kind, targetId);
+
+  const hold = supportHoldMs(opts.gameSpeed);
+  const firstAttack = marches.filter((m) => m.mission === 'attack').sort((a, b) => a.arriveAt - b.arriveAt)[0];
+  const expired = marches.filter((m) => m.mission === 'support' && m.arriveAt + hold <= now && (!firstAttack || m.arriveAt + hold < firstAttack.arriveAt));
+  for (const m of expired) await releaseSupport(repo, m, selfId, now, opts, out);
+  if (expired.length) return true;
+  if (!firstAttack || firstAttack.arriveAt > now) return changed;
+
+  const mine = (id: string) => (id === selfId ? out.completed : undefined);
+  const defender = kind === 'city' ? await settledCity(repo, targetId, now, opts, mine(targetId)) : null;
+  const camp = kind === 'camp' ? await repo.getCamp(targetId) : null;
+  const plan = await planSiege(repo, kind, targetId, marches, defender, camp, now, opts);
+  if (!plan || !plan.result.winner || plan.result.endAt! > now) return changed;
+  await settleSiege(repo, plan, selfId, now, opts, out);
+  return true;
 }
 
 /** Vuelta a casa: las tropas supervivientes regresan con el botín (hasta llenar el almacén). */
@@ -225,7 +403,9 @@ async function resolveIntercept(repo: GameRepository, i: MarchRecord, selfId: st
   const mine = (id: string | null) => (id === selfId ? out.completed : undefined);
   const city = await settledCity(repo, i.playerId, now, opts, mine(i.playerId));
   const tm = await repo.getMarch(i.targetId);
-  if (!tm || tm.state !== i.targetPhase) {
+  // Si el objetivo terminó su tramo antes de que llegaras (p. ej. con un acelerador), ya no está en el camino.
+  const gone = !tm || tm.state !== i.targetPhase || (tm.state === 'outbound' ? tm.arriveAt : tm.returnAt) < i.arriveAt;
+  if (gone) {
     // El objetivo ya no estaba (llegó, cayó o volvió): las tropas regresan sin combatir.
     await repo.commitCity({
       city,
@@ -282,7 +462,11 @@ async function resolveIntercept(repo: GameRepository, i: MarchRecord, selfId: st
   mine(tm.playerId)?.push({ kind: 'battle', role: 'defender', win: battle.win, target: `tu ejército hacia ${tm.targetName}`, opponent: i.attackerName, ambush: true });
 }
 
-/** Cierra, en orden cronológico, todas las marchas vencidas que afectan al jugador. */
+/**
+ * Cierra, en orden cronológico, todo lo vencido que afecta al jugador: sus
+ * regresos, sus emboscadas y las batallas en las que participa (como atacante,
+ * refuerzo o defensor) que ya terminaron. Las que siguen en curso se dejan.
+ */
 export async function processWar(repo: GameRepository, playerId: string, now: number, opts: RuleOptions): Promise<WarResult> {
   const out: WarResult = { completed: [], touched: new Set() };
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -290,17 +474,32 @@ export async function processWar(repo: GameRepository, playerId: string, now: nu
     if (due.length === 0) return out;
     const at = (m: MarchRecord) => (m.state === 'outbound' ? m.arriveAt : m.returnAt);
     due.sort((a, b) => at(a) - at(b));
+    let progressed = false;
+    const seen = new Set<string>();
     try {
       for (const m of due) {
-        if (m.state === 'outbound') await resolveArrival(repo, m, playerId, now, opts, out);
-        else if (m.state === 'returning') await resolveReturn(repo, m, playerId, now, opts, out);
+        if (m.state === 'returning') {
+          await resolveReturn(repo, m, playerId, now, opts, out);
+          progressed = true;
+        } else if (m.state === 'outbound') {
+          if (m.targetKind === 'march') {
+            await resolveIntercept(repo, m, playerId, now, opts, out);
+            progressed = true;
+            continue;
+          }
+          const key = `${m.targetKind}:${m.targetId}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          if (await resolveTarget(repo, m.targetKind, m.targetId, playerId, now, opts, out)) progressed = true;
+        }
       }
-      // Se vuelve a consultar: una marcha que acaba de pasar a «volviendo»
-      // puede haber vencido ya (p. ej. si el jugador estuvo desconectado).
     } catch (e) {
       if (!(e instanceof VersionConflictError)) throw e;
       // Otra petición resolvió algo a la vez: se vuelve a leer y se sigue.
+      progressed = true;
     }
+    // Nada más que cerrar (solo batallas en curso): listo.
+    if (!progressed) return out;
   }
   return out;
 }
@@ -347,12 +546,20 @@ export async function startMarch(
   reqId: string,
   now: number,
   opts: RuleOptions,
+  mission: MarchMission = 'attack',
 ) {
   const sent = emptyTroops();
   for (const u of UNIT_TYPES) sent[u] = Math.max(0, Math.floor(troops[u] ?? 0));
   if (totalTroops(sent) <= 0) throw new GameError('NO_TROOPS', 'Elige al menos una tropa.');
   for (const u of UNIT_TYPES) {
     if (sent[u] > city.troops[u]) throw new GameError('NOT_ENOUGH_TROOPS', `No tienes tantos ${UNITS[u].plural.toLowerCase()} en casa.`);
+  }
+
+  if (mission === 'support' && target.kind !== 'city') throw new GameError('BAD_MISSION', 'Solo se pueden enviar refuerzos a la ciudad de otro jugador.');
+  // Con la ciudad bajo asedio, nadie sale por la puerta.
+  const active = await repo.listActiveMarches(attacker.id);
+  if (active.incoming.some((m) => m.mission === 'attack' && m.targetKind === 'city' && m.arriveAt <= now)) {
+    throw new GameError('UNDER_SIEGE', 'Tu ciudad está bajo asedio: las tropas no pueden salir hasta que termine la batalla.');
   }
 
   const kingdoms = await repo.listKingdoms();
@@ -384,11 +591,14 @@ export async function startMarch(
     to = { x: camp.x, y: camp.y };
     targetName = `${camp.name} (Nv. ${camp.level})`;
   } else {
-    if (target.id === attacker.id) throw new GameError('SELF', 'No puedes atacar tu propia ciudad.');
+    if (target.id === attacker.id) {
+      throw new GameError('SELF', mission === 'support' ? 'Tus tropas ya defienden tu ciudad.' : 'No puedes atacar tu propia ciudad.');
+    }
     const defender = await repo.getPlayer(target.id);
     const defCity = defender ? await repo.getCityByPlayer(defender.id) : null;
     if (!defender || !defCity) throw new GameError('NO_TARGET', 'Esa ciudad no existe.');
-    if (defCity.buildings.castle.level < PROTECTION_CASTLE_LEVEL) {
+    // Reforzar a un principiante está permitido: solo se le protege de los ataques.
+    if (mission === 'attack' && defCity.buildings.castle.level < PROTECTION_CASTLE_LEVEL) {
       throw new GameError('PROTECTED', `${defender.name} está bajo protección de principiante (Castillo < ${PROTECTION_CASTLE_LEVEL}).`);
     }
     to = kingdomTile(kingdoms.find((k) => k.id === defender.kingdomId));
@@ -396,7 +606,6 @@ export async function startMarch(
     targetPlayerId = defender.id;
   }
 
-  const active = await repo.listActiveMarches(attacker.id);
   if (active.own.length >= MARCH_SLOTS) throw new GameError('MARCH_SLOTS', `Solo puedes tener ${MARCH_SLOTS} marchas fuera a la vez.`);
 
   const sec = arriveAt ? Math.ceil((arriveAt - now) / 1000) : marchTimeSec(sent, tileDistance(from, to), opts.gameSpeed);
@@ -409,6 +618,7 @@ export async function startMarch(
     cityId: city.id,
     attackerName: attacker.name,
     targetKind: target.kind,
+    mission,
     targetId: target.id,
     targetPlayerId,
     targetName,
@@ -432,6 +642,40 @@ export async function startMarch(
   };
 }
 
+// ── Aceleradores ───────────────────────────────────────────────────────
+/**
+ * Acelera lo que le queda a una marcha propia (ida o vuelta) pagando gemas.
+ * Recalcula sus horarios para que siga por el mismo punto del camino: solo
+ * cambia el futuro, nunca lo que ya pasó (batallas y emboscadas siguen siendo
+ * causales).
+ */
+export async function speedupMarch(repo: GameRepository, city: CityState, player: { id: string; gems: number }, marchId: string, mode: SpeedupMode, reqId: string, now: number, opts: RuleOptions) {
+  const m = await repo.getMarch(marchId);
+  if (!m || m.playerId !== player.id || (m.state !== 'outbound' && m.state !== 'returning')) throw new GameError('NO_MARCH', 'Ese ejército no es tuyo o ya no está en camino.');
+  if (m.state === 'outbound' && m.targetKind === 'march') {
+    throw new GameError('NO_SPEEDUP', 'Una emboscada no se puede acelerar: el punto de encuentro ya está calculado.');
+  }
+  const back = m.state === 'returning';
+  const end = back ? m.returnAt : m.arriveAt;
+  if (end <= now) throw new GameError('ALREADY_THERE', back ? 'Ese ejército ya está en casa.' : 'Ese ejército ya ha llegado: está combatiendo.');
+  const { gems, saveMs } = speedupCost(end - now, mode, opts.gameSpeed);
+  if (player.gems < gems) throw new GameError('NO_GEMS', `Necesitas ${gems} gemas.`);
+  const newEnd = end - saveMs;
+  // Mismo punto del camino ahora; el resto del tramo se recorre más rápido.
+  const t0 = back ? Math.max(m.departAt, m.arriveAt) : m.departAt;
+  const p = Math.min(0.999, Math.max(0, (now - t0) / Math.max(1, end - t0)));
+  const leg = (newEnd - now) / (1 - p);
+  const departAt = Math.round(newEnd - leg);
+  const tr: MarchTransition = back
+    ? { id: m.id, from: 'returning', to: 'returning', troops: m.troops, loot: m.loot, departAt, returnAt: newEnd }
+    : { id: m.id, from: 'outbound', to: 'outbound', troops: m.troops, loot: m.loot, departAt, arriveAt: newEnd, returnAt: newEnd + returnLegMs(m, opts.gameSpeed) };
+  return {
+    gems,
+    transition: tr,
+    ledger: [{ requestId: reqId, reason: 'speedup' as const, delta: { march: m.id, gems: -gems }, balanceAfter: city.resources }],
+  };
+}
+
 // ── DTO ─────────────────────────────────────────────────────────────────
 export async function warView(repo: GameRepository, playerId: string): Promise<{ marches: MarchDTO[]; incoming: IncomingDTO[] }> {
   const { own, incoming } = await repo.listActiveMarches(playerId);
@@ -442,6 +686,7 @@ export async function warView(repo: GameRepository, playerId: string): Promise<{
       .map((m) => ({
         id: m.id,
         targetKind: m.targetKind,
+        mission: m.mission,
         targetId: m.targetId,
         targetName: m.targetName,
         targetX: m.targetX,
@@ -457,7 +702,7 @@ export async function warView(repo: GameRepository, playerId: string): Promise<{
       })),
     incoming: incoming
       .sort((a, b) => a.arriveAt - b.arriveAt)
-      .map((m) => ({ id: m.id, attackerName: m.attackerName, arriveAt: m.arriveAt, targetKind: m.targetKind, targetId: m.targetId, targetName: m.targetName })),
+      .map((m) => ({ id: m.id, mission: m.mission, attackerName: m.attackerName, arriveAt: m.arriveAt, targetKind: m.targetKind, targetId: m.targetId, targetName: m.targetName })),
   };
 }
 
@@ -480,7 +725,7 @@ function lossShare(lost: TroopCounts, had: TroopCounts): number {
   return h > 0 ? Math.round((totalTroops(lost) / h) * 10) / 10 : 0;
 }
 
-export async function buildMap(repo: GameRepository, playerId: string, now: number = Date.now()): Promise<MapDTO> {
+export async function buildMap(repo: GameRepository, playerId: string, now: number, opts: RuleOptions): Promise<MapDTO> {
   const [kingdoms, cities, camps, marches, battles] = await Promise.all([
     repo.listKingdoms(),
     repo.listMapCities(),
@@ -525,6 +770,7 @@ export async function buildMap(repo: GameRepository, playerId: string, now: numb
         returnAt: m.returnAt,
         size: own ? total : approx(total),
         mix,
+        mission: m.mission,
         carrying: m.state === 'returning' && LOOT_KEYS.some((k) => (m.loot[k] ?? 0) > 0),
         protected: (cityOf.get(m.playerId)?.castleLevel ?? 0) < PROTECTION_CASTLE_LEVEL,
       };
@@ -539,13 +785,76 @@ export async function buildMap(repo: GameRepository, playerId: string, now: numb
     attackerWon: b.data.win,
     attackerName: b.data.attackerName,
     defenderName: b.data.defenderName,
-    involvesMe: b.attackerId === playerId || b.defenderId === playerId,
+    involvesMe: b.attackerId === playerId || b.defenderId === playerId || b.participants.includes(playerId),
     marchId: b.marchId,
     attackerColor: colorOf(b.attackerId),
     defenderColor: b.defenderId ? colorOf(b.defenderId) : BANDIT_COLOR,
     attackerLoss: lossShare(b.data.attackerLost, b.data.attackerSent),
     defenderLoss: lossShare(b.data.defenderLost, b.data.defenderTroops),
+    ...(b.data.armies
+      ? {
+          armies: b.data.armies.map((a) => ({ marchId: a.marchId, side: a.side, loss: lossShare(a.lost, a.sent) })),
+          rounds: b.data.rounds,
+          startAt: b.data.startAt,
+        }
+      : {}),
   }));
+
+  // Batallas en curso: se simulan ronda a ronda con lo que ha llegado hasta ahora.
+  const sieges: MapSiegeDTO[] = [];
+  const groups = new Map<string, MarchRecord[]>();
+  for (const m of marches) {
+    if (m.state !== 'outbound' || m.targetKind === 'march') continue;
+    const key = `${m.targetKind}:${m.targetId}`;
+    groups.set(key, [...(groups.get(key) ?? []), m]);
+  }
+  const cache: ResearchCache = new Map();
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  for (const list of groups.values()) {
+    const kind = list[0]!.targetKind as 'camp' | 'city';
+    const targetId = list[0]!.targetId;
+    if (!list.some((m) => m.mission === 'attack' && m.arriveAt <= now)) continue;
+    const defender = kind === 'city' ? await cityOfCached(repo, cache, targetId) : null;
+    const camp = kind === 'camp' ? (camps.find((c) => c.id === targetId) ?? null) : null;
+    const plan = await planSiege(repo, kind, targetId, list, defender, camp, now, opts, cache);
+    if (!plan) continue;
+    const r = plan.result;
+    const fought = [...plan.attacks, ...plan.supports].filter((m) => r.joined[m.id] !== undefined);
+    sieges.push({
+      id: plan.first.id,
+      targetKind: kind,
+      targetId,
+      x: plan.first.targetX,
+      y: plan.first.targetY,
+      name: plan.first.targetName,
+      defenderName: kind === 'city' ? (cityOf.get(targetId)?.name ?? plan.first.targetName) : 'Bandidos',
+      defenderColor: kind === 'city' ? colorOf(targetId) : BANDIT_COLOR,
+      startAt: plan.first.arriveAt,
+      roundMs: siegeRoundMs(opts.gameSpeed),
+      maxRounds: r.maxRounds,
+      rounds: r.rounds.map((x) => ({ at: x.at, attack: r2(x.attack / Math.max(1, r.attackPeak)), defense: r2(x.defense / Math.max(1, r.defensePeak)) })),
+      armies: fought.map((m) => {
+        const total = totalTroops(m.troops);
+        const own = m.playerId === playerId;
+        return {
+          marchId: m.id,
+          ownerName: m.attackerName,
+          color: colorOf(m.playerId),
+          isOwn: own,
+          side: m.mission === 'attack' ? ('attack' as const) : ('defense' as const),
+          size: own ? total : approx(total),
+          mix: Object.fromEntries(UNITS_ORDER.map((u) => [u, total > 0 ? Math.round((m.troops[u] / total) * 10) / 10 : 0])) as Record<UnitType, number>,
+          alive: r2(r.alive[m.id] ?? 0),
+          joinedRound: r.joined[m.id]!,
+        };
+      }),
+      garrisonAlive: r2(r.alive.garrison ?? 1),
+      fortAlive: r2(r.alive.fort ?? 1),
+      winner: r.winner,
+      endAt: r.endAt,
+      involvesMe: targetId === playerId || fought.some((m) => m.playerId === playerId),
+    });
+  }
 
   return {
     size: MAP_SIZE,
@@ -563,16 +872,22 @@ export async function buildMap(repo: GameRepository, playerId: string, now: numb
         protected: c.castleLevel < PROTECTION_CASTLE_LEVEL,
         isOwn: c.playerId === playerId,
         castleLevel: c.castleLevel,
+        look: Object.fromEntries(BUILDING_TYPES.map((t) => [t, visualTier(c.levels[t] ?? 0)])) as MapCityDTO['look'],
         burningUntil: burn && burn > now ? burn : null,
       };
     }),
     camps: camps.map((c) => ({ id: c.id, name: c.name, level: c.level, x: c.x, y: c.y, respawnAt: c.defeatedUntil })),
     marches: worldMarches,
     battles: mapBattles,
+    sieges,
   };
 }
 
 export async function listReports(repo: GameRepository, playerId: string): Promise<BattleReportDTO[]> {
   const rows = await repo.listReports(playerId, 30);
-  return rows.map((r) => ({ ...r.data, id: r.id, marchId: r.marchId, at: r.at, role: r.attackerId === playerId ? 'attacker' : 'defender' }));
+  return rows.map((r) => {
+    const mine = r.data.armies?.find((a) => a.playerId === playerId);
+    const role = r.attackerId === playerId || mine?.side === 'attack' ? 'attacker' : 'defender';
+    return { ...r.data, id: r.id, marchId: r.marchId, at: r.at, role };
+  });
 }

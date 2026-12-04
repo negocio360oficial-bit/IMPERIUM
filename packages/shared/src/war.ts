@@ -58,12 +58,35 @@ export interface MarchPath {
 /** Posición (en casillas, con decimales) de una marcha en el instante t. */
 export function marchPosition(m: MarchPath, t: number): { x: number; y: number } {
   const back = m.state === 'returning';
-  const t0 = back ? m.arriveAt : m.departAt;
+  // En la vuelta, departAt marca el inicio del tramo (fin de la batalla o acelerador);
+  // en marchas antiguas la vuelta empezaba al llegar.
+  const t0 = back ? Math.max(m.departAt, m.arriveAt) : m.departAt;
   const t1 = back ? m.returnAt : m.arriveAt;
   const p = Math.min(1, Math.max(0, (t - t0) / Math.max(1, t1 - t0)));
   const [ax, ay, bx, by] = back ? [m.targetX, m.targetY, m.originX, m.originY] : [m.originX, m.originY, m.targetX, m.targetY];
   return { x: ax + (bx - ax) * p, y: ay + (by - ay) * p };
 }
+
+// ── Aceleradores de marcha ──────────────────────────────────────────────
+export type SpeedupMode = 'half' | 'instant';
+/** Gemas por cada minuto de juego que se ahorra. */
+export const SPEEDUP_GEMS_PER_MINUTE = 1;
+
+/** Coste (gemas) y tiempo ahorrado al acelerar lo que le queda a una marcha. */
+export function speedupCost(remainingMs: number, mode: SpeedupMode, gameSpeed: number): { gems: number; saveMs: number } {
+  const rem = Math.max(0, remainingMs);
+  const saveMs = mode === 'instant' ? rem : Math.floor(rem / 2);
+  const minutes = (saveMs * gameSpeed) / 60_000;
+  return { gems: saveMs > 0 ? Math.max(1, Math.ceil(minutes * SPEEDUP_GEMS_PER_MINUTE)) : 0, saveMs };
+}
+
+/** Duración del viaje de vuelta (ms) con las tropas que quedan. */
+export function returnLegMs(m: Pick<MarchPath, 'originX' | 'originY' | 'targetX' | 'targetY'> & { troops: TroopCounts }, gameSpeed: number): number {
+  return marchTimeSec(m.troops, tileDistance({ x: m.originX, y: m.originY }, { x: m.targetX, y: m.targetY }), gameSpeed) * 1000;
+}
+
+/** attack = ir a combatir; support = reforzar la defensa de otra ciudad. */
+export type MarchMission = 'attack' | 'support';
 
 /** Instante en que termina el tramo actual de una marcha (llegada o regreso). */
 export function marchPhaseEnd(m: MarchPath): number {

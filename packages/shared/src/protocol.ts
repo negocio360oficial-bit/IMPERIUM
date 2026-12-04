@@ -4,7 +4,8 @@ import type { CityState } from './economy.js';
 import { UNIT_TYPES, type DefenseBreakdown, type UnitType } from './military.js';
 import { TECH_IDS, type TechId } from './research.js';
 import type { Resources } from './resources.js';
-import type { TargetKind } from './war.js';
+import type { MarchMission, TargetKind } from './war.js';
+import type { SiegeSide } from './siege.js';
 
 /**
  * Protocolo WebSocket cliente <-> servidor de juego.
@@ -16,7 +17,12 @@ export const MAX_MESSAGE_BYTES = 4096;
 
 const reqId = z.string().uuid();
 const troopsInput = z.object({ spearman: z.number().int().min(0).max(100_000), archer: z.number().int().min(0).max(100_000), cavalry: z.number().int().min(0).max(100_000) });
-const marchTarget = { targetKind: z.enum(['camp', 'city', 'march']), targetId: z.string().uuid(), troops: troopsInput };
+const marchTarget = {
+  targetKind: z.enum(['camp', 'city', 'march']),
+  targetId: z.string().uuid(),
+  troops: troopsInput,
+  mission: z.enum(['attack', 'support']).optional(),
+};
 
 export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('hello'), token: z.string().min(10).max(4096), protocol: z.literal(PROTOCOL_VERSION) }),
@@ -28,6 +34,7 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('city.research'), reqId, tech: z.enum(TECH_IDS) }),
   z.object({ type: z.literal('city.train'), reqId, unit: z.enum(UNIT_TYPES), count: z.number().int().min(1).max(1000) }),
   z.object({ type: z.literal('army.march'), reqId, ...marchTarget }),
+  z.object({ type: z.literal('army.speedup'), reqId, marchId: z.string().uuid(), mode: z.enum(['half', 'instant']) }),
   z.object({ type: z.literal('world.map'), reqId }),
   z.object({ type: z.literal('reports.list'), reqId }),
   z.object({
@@ -91,6 +98,7 @@ export interface CityDTO extends Omit<CityState, 'playerId'> {
 export interface MarchDTO {
   id: string;
   targetKind: TargetKind;
+  mission: MarchMission;
   originX: number;
   originY: number;
   targetId: string;
@@ -107,6 +115,8 @@ export interface MarchDTO {
 
 export interface IncomingDTO {
   id: string;
+  /** support = refuerzo aliado que viene a ayudarte. */
+  mission: MarchMission;
   attackerName: string;
   arriveAt: number;
   /** city = ataque a tu ciudad; march = emboscada a uno de tus ejércitos en camino. */
@@ -127,6 +137,8 @@ export interface MapCityDTO {
   protected: boolean;
   isOwn: boolean;
   castleLevel: number;
+  /** Aspecto de cada edificio visto desde fuera (0..3), para verla por dentro en el visor. */
+  look: Record<BuildingType, 0 | 1 | 2 | 3>;
   /** Saqueada hace poco: arde hasta este instante (epoch ms). */
   burningUntil: number | null;
 }
@@ -156,6 +168,7 @@ export interface WorldMarchDTO {
   size: number;
   /** Proporción de cada tipo de tropa (0..1, un decimal). */
   mix: Record<UnitType, number>;
+  mission: MarchMission;
   /** Vuelve cargado de botín. */
   carrying: boolean;
   /** Su dueño está bajo protección de principiante: no se puede emboscar. */
@@ -180,6 +193,54 @@ export interface MapBattleDTO {
   /** Bajas aproximadas de cada bando (0..1, en décimas): lo que vería un testigo. */
   attackerLoss: number;
   defenderLoss: number;
+  /** Batallas por rondas: todos los ejércitos que combatieron, con sus bajas (0..1, en décimas). */
+  armies?: { marchId: string; side: SiegeSide; loss: number }[];
+  rounds?: number;
+  startAt?: number;
+}
+
+/** Ejército en una batalla en curso. */
+export interface SiegeArmyDTO {
+  marchId: string;
+  ownerName: string;
+  color: string;
+  isOwn: boolean;
+  side: SiegeSide;
+  /** Tamaño al llegar: exacto si es tuyo, aproximado si no. */
+  size: number;
+  mix: Record<UnitType, number>;
+  /** Fracción que sigue en pie (0..1, en centésimas). */
+  alive: number;
+  joinedRound: number;
+}
+
+/**
+ * Batalla en curso (o recién terminada y pendiente de cerrar). La calcula el
+ * servidor ronda a ronda con los ejércitos que han llegado hasta ahora.
+ */
+export interface MapSiegeDTO {
+  /** Marcha que la empezó. */
+  id: string;
+  targetKind: 'camp' | 'city';
+  targetId: string;
+  x: number;
+  y: number;
+  name: string;
+  defenderName: string;
+  defenderColor: string;
+  startAt: number;
+  roundMs: number;
+  maxRounds: number;
+  /** Fuerza restante de cada bando tras cada ronda (0..1 de su máximo, en centésimas). */
+  rounds: { at: number; attack: number; defense: number }[];
+  armies: SiegeArmyDTO[];
+  /** Guarnición propia del lugar que sigue en pie (0..1). */
+  garrisonAlive: number;
+  /** Murallas y torres que aguantan (0..1). */
+  fortAlive: number;
+  winner: SiegeSide | null;
+  endAt: number | null;
+  involvesMe: boolean;
 }
 
 export interface CampDTO {
@@ -198,6 +259,7 @@ export interface MapDTO {
   camps: CampDTO[];
   marches: WorldMarchDTO[];
   battles: MapBattleDTO[];
+  sieges: MapSiegeDTO[];
 }
 
 export interface BattleReportDTO {
@@ -219,6 +281,20 @@ export interface BattleReportDTO {
   wall: number;
   watchtower: number;
   loot: Partial<Resources>;
+  /** Batallas por rondas: duración y cada ejército participante. */
+  rounds?: number;
+  startAt?: number;
+  armies?: ReportArmyDTO[];
+}
+
+export interface ReportArmyDTO {
+  marchId: string;
+  playerId: string;
+  name: string;
+  side: SiegeSide;
+  sent: Record<UnitType, number>;
+  lost: Record<UnitType, number>;
+  loot: Partial<Resources>;
 }
 
 /** Algo que terminó mientras el jugador no miraba (o justo ahora). */
@@ -226,7 +302,7 @@ export type CompletedEvent =
   | { kind: 'building'; building: BuildingType; level: number }
   | { kind: 'research'; tech: TechId; level: number }
   | { kind: 'training'; unit: UnitType; count: number }
-  | { kind: 'battle'; role: 'attacker' | 'defender'; win: boolean; target: string; opponent: string; ambush?: boolean }
+  | { kind: 'battle'; role: 'attacker' | 'defender'; win: boolean; target: string; opponent: string; ambush?: boolean; support?: boolean }
   | { kind: 'return'; target: string; loot: Partial<Resources> }
   | { kind: 'missed'; target: string };
 
@@ -299,6 +375,7 @@ export const EdgeRequestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('research'), reqId, tech: z.enum(TECH_IDS) }),
   z.object({ action: z.literal('train'), reqId, unit: z.enum(UNIT_TYPES), count: z.number().int().min(1).max(1000) }),
   z.object({ action: z.literal('march'), reqId, ...marchTarget }),
+  z.object({ action: z.literal('speedup'), reqId, marchId: z.string().uuid(), mode: z.enum(['half', 'instant']) }),
   z.object({ action: z.literal('map') }),
   z.object({ action: z.literal('reports') }),
   z.object({
@@ -320,7 +397,7 @@ export interface EdgeState {
 
 export type EdgeResponse =
   | ({ ok: true; action: 'bootstrap'; world: WorldDTO; map: MapDTO; events: GameEventDTO[]; chat: ChatMessageDTO[] } & EdgeState)
-  | ({ ok: true; action: 'sync' | 'upgrade' | 'collect' | 'claimQuest' | 'research' | 'train' | 'march'; gained?: Partial<Resources> } & EdgeState)
+  | ({ ok: true; action: 'sync' | 'upgrade' | 'collect' | 'claimQuest' | 'research' | 'train' | 'march' | 'speedup'; gained?: Partial<Resources> } & EdgeState)
   | ({ ok: true; action: 'map'; map: MapDTO } & EdgeState)
   | ({ ok: true; action: 'reports'; reports: BattleReportDTO[] } & EdgeState)
   | { ok: true; action: 'chat'; message: ChatMessageDTO }

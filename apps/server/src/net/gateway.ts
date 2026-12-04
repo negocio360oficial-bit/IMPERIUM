@@ -143,7 +143,11 @@ export class Gateway {
           return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true });
         }
         case 'army.march': {
-          await this.game.march(c.userId, msg.reqId, { kind: msg.targetKind, id: msg.targetId }, msg.troops);
+          await this.game.march(c.userId, msg.reqId, { kind: msg.targetKind, id: msg.targetId }, msg.troops, msg.mission ?? 'attack');
+          return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true });
+        }
+        case 'army.speedup': {
+          await this.game.speedup(c.userId, msg.reqId, msg.marchId, msg.mode);
           return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true });
         }
         case 'world.map': {

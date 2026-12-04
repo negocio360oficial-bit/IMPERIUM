@@ -237,6 +237,18 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
   },
 };
 
+/**
+ * Aspecto de un edificio visto desde fuera: 0 = sin construir, 1 = nv. 1-9,
+ * 2 = nv. 10-19, 3 = nv. 20+. Es lo único que se publica de la ciudad de otro
+ * jugador (sus niveles exactos, tropas y recursos siguen siendo secretos).
+ */
+export function visualTier(level: number): 0 | 1 | 2 | 3 {
+  if (level <= 0) return 0;
+  if (level >= 20) return 3;
+  if (level >= 10) return 2;
+  return 1;
+}
+
 export function isBuildingType(v: unknown): v is BuildingType {
   return typeof v === 'string' && (BUILDING_TYPES as readonly string[]).includes(v);
 }

@@ -1,6 +1,8 @@
 import {
   PROTOCOL_VERSION,
   type BuildingType,
+  type MarchMission,
+  type SpeedupMode,
   type TargetKind,
   type TechId,
   type TroopCounts,
@@ -197,8 +199,12 @@ export class WsTransport implements GameTransport {
     return this.request((reqId) => ({ type: 'city.train', reqId, unit, count }));
   }
 
-  march(targetKind: TargetKind, targetId: string, troops: TroopCounts): Promise<Result> {
-    return this.request((reqId) => ({ type: 'army.march', reqId, targetKind, targetId, troops }));
+  march(targetKind: TargetKind, targetId: string, troops: TroopCounts, mission: MarchMission): Promise<Result> {
+    return this.request((reqId) => ({ type: 'army.march', reqId, targetKind, targetId, troops, mission }));
+  }
+
+  speedup(marchId: string, mode: SpeedupMode): Promise<Result> {
+    return this.request((reqId) => ({ type: 'army.speedup', reqId, marchId, mode }));
   }
 
   loadMap(): Promise<Result> {

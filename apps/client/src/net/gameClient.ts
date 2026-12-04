@@ -1,4 +1,4 @@
-import { TECHS, UNITS, questById, totalTroops, type BuildingType, type TargetKind, type TechId, type TroopCounts, type UnitType } from '@imperium/shared';
+import { TECHS, UNITS, questById, totalTroops, type BuildingType, type MarchMission, type SpeedupMode, type TargetKind, type TechId, type TroopCounts, type UnitType } from '@imperium/shared';
 import { audio } from '../audio/audio';
 import { config } from '../config';
 import { toScene } from '../game/bridge';
@@ -81,8 +81,16 @@ class GameClient {
   }
 
   /** Envía tropas a un campamento o a otra ciudad. */
-  async march(targetKind: TargetKind, targetId: string, troops: TroopCounts, targetName: string): Promise<Result> {
-    return this.guarded(() => this.transport.march(targetKind, targetId, troops), `${totalTroops(troops)} tropas en marcha hacia ${targetName}.`);
+  async march(targetKind: TargetKind, targetId: string, troops: TroopCounts, targetName: string, mission: MarchMission = 'attack'): Promise<Result> {
+    const text = mission === 'support' ? `${totalTroops(troops)} tropas van a reforzar ${targetName}.` : `${totalTroops(troops)} tropas en marcha hacia ${targetName}.`;
+    return this.guarded(() => this.transport.march(targetKind, targetId, troops, mission), text);
+  }
+
+  /** Acelera una marcha propia pagando gemas (lo valida y cobra el servidor). */
+  async speedup(marchId: string, mode: SpeedupMode): Promise<Result> {
+    const r = await this.guarded(() => this.transport.speedup(marchId, mode), mode === 'instant' ? 'Marcha forzada: llegan ya.' : 'Marcha acelerada.');
+    if (r.ok) void this.loadMap();
+    return r;
   }
 
   loadMap(): Promise<Result> {

@@ -11,6 +11,7 @@ import {
 } from '@imperium/shared';
 import {
   DuplicateRequestError,
+  InsufficientGemsError,
   VersionConflictError,
   type GameRepository,
   type PlayerRecord,
@@ -32,7 +33,7 @@ import {
   startTraining,
 } from '../game/rules.js';
 import { WORLD_NAME } from '../world/worldData.js';
-import { buildMap, listReports, processWar, settleWorld, startMarch, warView } from '../game/war.js';
+import { buildMap, listReports, processWar, settleWorld, speedupMarch, startMarch, warView } from '../game/war.js';
 
 /**
  * Lógica HTTP del servidor autoritativo sin estado (Supabase Edge Function).
@@ -231,9 +232,15 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
         }
         if (body.action === 'march' && !(await repo.hasRequest(player.id, body.reqId))) {
           const target = { kind: body.targetKind, id: body.targetId };
-          const r = await startMarch(repo, working, player, target, body.troops, body.reqId, t, opts);
+          const r = await startMarch(repo, working, player, target, body.troops, body.reqId, t, opts, body.mission ?? 'attack');
           const v = await repo.commitCity({ city: r.city, expectedVersion: working.version, ledger: r.ledger, xpDelta: 0, effects: { marchInsert: r.march } });
           city = { ...r.city, version: v };
+        }
+        if (body.action === 'speedup' && !(await repo.hasRequest(player.id, body.reqId))) {
+          const r = await speedupMarch(repo, working, player, body.marchId, body.mode, body.reqId, t, opts);
+          const v = await repo.commitCity({ city: working, expectedVersion: working.version, ledger: r.ledger, xpDelta: 0, gemsDelta: -r.gems, effects: { marchTransition: r.transition } });
+          city = { ...working, version: v };
+          gemsGained -= r.gems;
         }
         if (body.action === 'claimQuest' && !(await repo.hasRequest(player.id, body.reqId))) {
           const r = claimQuest(working, player.questsClaimed, body.questId, body.reqId, t, opts);
@@ -258,6 +265,7 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
           if (!city) return fail(500, 'NO_CITY', 'No se encontró la ciudad.');
           continue;
         }
+        if (e instanceof InsufficientGemsError) throw new GameError('NO_GEMS', 'No tienes gemas suficientes.');
         if (e instanceof DuplicateRequestError) {
           // La misma petición ya se aplicó: se devuelve el estado actual (idempotencia).
           city = (await repo.getCityByPlayer(player.id)) ?? city;
@@ -268,6 +276,15 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
       }
     }
     if (xpGained || gemsGained) player = { ...player, xp: player.xp + xpGained, gems: player.gems + gemsGained };
+    if (body.action === 'speedup') {
+      // Con un acelerador «inmediato» el ejército llega (o vuelve) ya: se resuelve en esta misma petición.
+      const again = await processWar(repo, player.id, now(), opts);
+      if (again.touched.size > 0 || again.completed.length > 0) {
+        completed.push(...again.completed);
+        city = (await repo.getCityByPlayer(player.id)) ?? city;
+        player = (await repo.getPlayer(player.id)) ?? player;
+      }
+    }
 
     const kingdoms = await repo.listKingdoms();
     const own = kingdoms.find((k) => k.id === player!.kingdomId);
@@ -290,14 +307,14 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
         action: 'bootstrap',
         ...state,
         world: { name: WORLD_NAME, gameSpeed: deps.gameSpeed, kingdoms: kingdoms.map((k) => toKingdomDTO(k, player!.id)) },
-        map: await buildMap(repo, player.id, now()),
+        map: await buildMap(repo, player.id, now(), opts),
         events: events.map(toEventDTO),
         chat: [...world, ...ally].sort((a, b) => a.at - b.at).map(toChatDTO),
       });
     }
     if (body.action === 'map') {
       await settleWorld(repo, player.id, now(), opts);
-      return json(200, { ok: true, action: 'map', ...state, map: await buildMap(repo, player.id, now()) });
+      return json(200, { ok: true, action: 'map', ...state, map: await buildMap(repo, player.id, now(), opts) });
     }
     if (body.action === 'reports') return json(200, { ok: true, action: 'reports', ...state, reports: await listReports(repo, player.id) });
     return json(200, { ok: true, action: body.action, ...state, ...(gained ? { gained } : {}) });

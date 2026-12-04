@@ -8,6 +8,7 @@ import type {
   MapDTO,
   PlayerDTO,
   ResourceKey,
+  MarchMission,
   TargetKind,
   WorldDTO,
 } from '@imperium/shared';
@@ -43,7 +44,7 @@ export type Panel =
   | { kind: 'quests' }
   | { kind: 'research' }
   | { kind: 'army' }
-  | { kind: 'attack'; targetKind: TargetKind; targetId: string }
+  | { kind: 'attack'; targetKind: TargetKind; targetId: string; mission?: MarchMission }
   | { kind: 'reports' }
   | { kind: 'place'; ref: import('../game/battle/place').PlaceRef }
   | null;
