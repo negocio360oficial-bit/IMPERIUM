@@ -1,0 +1,149 @@
+{
+ "spearman": {
+  "w": 84,
+  "h": 84,
+  "ax": 42,
+  "ay": 72,
+  "cols": 8,
+  "rows": {
+   "walk:f": {
+    "row": 0,
+    "frames": 8
+   },
+   "walk:b": {
+    "row": 1,
+    "frames": 8
+   },
+   "idle:f": {
+    "row": 2,
+    "frames": 1
+   },
+   "idle:b": {
+    "row": 3,
+    "frames": 1
+   },
+   "attack:f": {
+    "row": 4,
+    "frames": 6
+   },
+   "attack:b": {
+    "row": 5,
+    "frames": 6
+   },
+   "die:f": {
+    "row": 6,
+    "frames": 6
+   },
+   "die:b": {
+    "row": 7,
+    "frames": 6
+   },
+   "cheer:f": {
+    "row": 8,
+    "frames": 6
+   },
+   "cheer:b": {
+    "row": 9,
+    "frames": 6
+   }
+  }
+ },
+ "archer": {
+  "w": 84,
+  "h": 84,
+  "ax": 42,
+  "ay": 72,
+  "cols": 8,
+  "rows": {
+   "walk:f": {
+    "row": 0,
+    "frames": 8
+   },
+   "walk:b": {
+    "row": 1,
+    "frames": 8
+   },
+   "idle:f": {
+    "row": 2,
+    "frames": 1
+   },
+   "idle:b": {
+    "row": 3,
+    "frames": 1
+   },
+   "attack:f": {
+    "row": 4,
+    "frames": 6
+   },
+   "attack:b": {
+    "row": 5,
+    "frames": 6
+   },
+   "die:f": {
+    "row": 6,
+    "frames": 6
+   },
+   "die:b": {
+    "row": 7,
+    "frames": 6
+   },
+   "cheer:f": {
+    "row": 8,
+    "frames": 6
+   },
+   "cheer:b": {
+    "row": 9,
+    "frames": 6
+   }
+  }
+ },
+ "cavalry": {
+  "w": 112,
+  "h": 128,
+  "ax": 56,
+  "ay": 106,
+  "cols": 8,
+  "rows": {
+   "walk:f": {
+    "row": 0,
+    "frames": 8
+   },
+   "walk:b": {
+    "row": 1,
+    "frames": 8
+   },
+   "idle:f": {
+    "row": 2,
+    "frames": 1
+   },
+   "idle:b": {
+    "row": 3,
+    "frames": 1
+   },
+   "attack:f": {
+    "row": 4,
+    "frames": 6
+   },
+   "attack:b": {
+    "row": 5,
+    "frames": 6
+   },
+   "die:f": {
+    "row": 6,
+    "frames": 6
+   },
+   "die:b": {
+    "row": 7,
+    "frames": 6
+   },
+   "cheer:f": {
+    "row": 8,
+    "frames": 6
+   },
+   "cheer:b": {
+    "row": 9,
+    "frames": 6
+   }
+  }
+ }
+}
