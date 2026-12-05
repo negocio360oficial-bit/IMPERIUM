@@ -197,6 +197,7 @@ export interface MapBattleDTO {
   armies?: { marchId: string; side: SiegeSide; loss: number }[];
   rounds?: number;
   startAt?: number;
+  breachRound?: number | null;
 }
 
 /** Ejército en una batalla en curso. */
@@ -238,6 +239,8 @@ export interface MapSiegeDTO {
   garrisonAlive: number;
   /** Murallas y torres que aguantan (0..1). */
   fortAlive: number;
+  /** Ronda en la que cayó la muralla (0 = no había; null = sigue en pie). */
+  breachRound: number | null;
   winner: SiegeSide | null;
   endAt: number | null;
   involvesMe: boolean;
@@ -284,6 +287,7 @@ export interface BattleReportDTO {
   /** Batallas por rondas: duración y cada ejército participante. */
   rounds?: number;
   startAt?: number;
+  breachRound?: number | null;
   armies?: ReportArmyDTO[];
 }
 

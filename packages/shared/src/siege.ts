@@ -16,11 +16,11 @@ import type { ResearchLevels } from './research.js';
  */
 
 /** Rondas de una batalla sin refuerzos. */
-export const SIEGE_BASE_ROUNDS = 8;
+export const SIEGE_BASE_ROUNDS = 10;
 /** Rondas extra que concede un ejército que se une tarde. */
 export const SIEGE_EXTRA_ROUNDS = 3;
 /** Límite absoluto de rondas. */
-export const SIEGE_MAX_ROUNDS = 16;
+export const SIEGE_MAX_ROUNDS = 18;
 /** Fracción de la fuerza enemiga que se convierte en bajas propias cada ronda. */
 export const SIEGE_ROUND_DAMAGE = 0.2;
 /** Bajas máximas por ronda: ni el ejército más fuerte arrasa en un instante (mínimo 3 rondas). */
@@ -80,6 +80,8 @@ export interface SiegeResult {
   alive: Record<string, number>;
   /** Ronda en la que se unió cada ejército (solo los que llegaron a combatir). */
   joined: Record<string, number>;
+  /** Ronda en la que cae la muralla (0 = no había; null = sigue en pie). */
+  breachRound: number | null;
   attackPeak: number;
   defensePeak: number;
 }
@@ -89,6 +91,17 @@ export function armyStrength(side: SiegeSide, troops: TroopCounts, research?: Re
   return side === 'attack' ? armyAttack(troops, research ?? undefined) : cityDefense({ wall: 0, watchtower: 0 }, troops, research ?? undefined).troops;
 }
 
+/** La muralla cae (brecha) cuando le queda esta fracción o menos. */
+export const SIEGE_BREACH_AT = 0.35;
+/** Mientras la muralla resiste, se lleva esta parte del daño; el resto, las tropas que la defienden. */
+export const SIEGE_WALL_SHARE = 0.8;
+
+/**
+ * Etapas: 1) asalto a la muralla: el daño de los atacantes va sobre todo a la
+ * muralla y la torre (las tropas de dentro sufren poco) mientras los arqueros
+ * del muro les castigan; 2) brecha: la muralla cae y deja de contar; 3) combate
+ * dentro: todo el daño va a las tropas. La defensa solo se rinde tras la brecha.
+ */
 export function simulateSiege(input: SiegeInput): SiegeResult {
   const base = new Map(input.armies.map((a) => [a.id, armyStrength(a.side, a.troops, a.research)]));
   const garrisonBase = armyStrength('defense', input.garrison, input.garrisonResearch);
@@ -100,6 +113,8 @@ export function simulateSiege(input: SiegeInput): SiegeResult {
   const rounds: SiegeRound[] = [];
   let peakA = 0;
   let peakD = 0;
+  let peakT = 0;
+  let breach: number | null = fortBase > 0 ? null : 0;
   let maxRounds = SIEGE_BASE_ROUNDS;
   const res = (winner: SiegeSide | null, endAt: number | null): SiegeResult => ({
     rounds,
@@ -108,6 +123,7 @@ export function simulateSiege(input: SiegeInput): SiegeResult {
     maxRounds,
     alive,
     joined,
+    breachRound: breach,
     attackPeak: peakA,
     defensePeak: peakD,
   });
@@ -123,31 +139,42 @@ export function simulateSiege(input: SiegeInput): SiegeResult {
     }
     const inSide = (side: SiegeSide) => input.armies.filter((a) => a.side === side && joined[a.id] !== undefined);
     const A = inSide('attack').reduce((s, a) => s + base.get(a.id)! * alive[a.id]!, 0);
-    const D = garrisonBase * alive.garrison! + fortBase * alive.fort! + inSide('defense').reduce((s, a) => s + base.get(a.id)! * alive[a.id]!, 0);
+    const T = garrisonBase * alive.garrison! + inSide('defense').reduce((s, a) => s + base.get(a.id)! * alive[a.id]!, 0);
+    const F = breach === null ? fortBase * alive.fort! : 0;
+    const D = T + F;
     peakA = Math.max(peakA, A);
     peakD = Math.max(peakD, D);
+    peakT = Math.max(peakT, T);
     if (A <= 0) {
       rounds.push({ at, attack: 0, defense: D });
       return res('defense', at);
     }
     if (D <= 0) {
+      if (breach === null) breach = r;
       rounds.push({ at, attack: A, defense: 0 });
       return res('attack', at);
     }
     const fa = Math.min(SIEGE_MAX_ROUND_LOSS, (SIEGE_ROUND_DAMAGE * D) / A);
-    const fd = Math.min(SIEGE_MAX_ROUND_LOSS, (SIEGE_ROUND_DAMAGE * A) / D);
+    const lossD = Math.min(SIEGE_MAX_ROUND_LOSS * D, SIEGE_ROUND_DAMAGE * A);
+    const fortLoss = breach === null ? Math.min(F, lossD * (T > 0 ? SIEGE_WALL_SHARE : 1)) : 0;
+    const ft = T > 0 ? Math.min(1, (lossD - fortLoss) / T) : 0;
     for (const a of inSide('attack')) alive[a.id] = alive[a.id]! * (1 - fa);
-    for (const a of inSide('defense')) alive[a.id] = alive[a.id]! * (1 - fd);
-    alive.garrison = alive.garrison! * (1 - fd);
-    alive.fort = alive.fort! * (1 - fd);
+    for (const a of inSide('defense')) alive[a.id] = alive[a.id]! * (1 - ft);
+    alive.garrison = alive.garrison! * (1 - ft);
+    if (fortBase > 0 && breach === null) {
+      alive.fort = Math.max(0, alive.fort! - fortLoss / fortBase);
+      if (alive.fort <= SIEGE_BREACH_AT) breach = r;
+    }
     const A2 = A * (1 - fa);
-    const D2 = D * (1 - fd);
+    const T2 = T * (1 - ft);
+    const D2 = T2 + (breach === null ? fortBase * alive.fort! : 0);
     rounds.push({ at, attack: A2, defense: D2 });
     const routA = A2 < SIEGE_ROUT_BELOW * peakA;
-    const routD = D2 < SIEGE_ROUT_BELOW * peakD;
+    // La defensa solo cae con la muralla rota y sus tropas deshechas (o sin tropas).
+    const routD = breach !== null && (T2 <= 0 || T2 < SIEGE_ROUT_BELOW * peakT);
     if (routA || routD) {
       // Si caen los dos a la vez, gana quien conserve más de su fuerza; el empate, para el defensor.
-      const attackWins = routD && (!routA || A2 / peakA > D2 / peakD);
+      const attackWins = routD && (!routA || A2 / peakA > (peakT > 0 ? T2 / peakT : 0));
       return res(attackWins ? 'attack' : 'defense', at);
     }
     if (r >= maxRounds) return res('defense', at);

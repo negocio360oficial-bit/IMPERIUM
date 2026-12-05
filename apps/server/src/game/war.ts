@@ -253,6 +253,7 @@ async function settleSiege(repo: GameRepository, plan: SiegePlan, selfId: string
       watchtower: plan.defender?.buildings.watchtower.level ?? 0,
       loot: lootTotal,
       rounds: r.rounds.length,
+      breachRound: r.breachRound,
       startAt: plan.first.arriveAt,
       armies: [...atts, ...sups].map((m) => ({
         marchId: m.id,
@@ -796,6 +797,7 @@ export async function buildMap(repo: GameRepository, playerId: string, now: numb
           armies: b.data.armies.map((a) => ({ marchId: a.marchId, side: a.side, loss: lossShare(a.lost, a.sent) })),
           rounds: b.data.rounds,
           startAt: b.data.startAt,
+          breachRound: b.data.breachRound ?? null,
         }
       : {}),
   }));
@@ -850,6 +852,7 @@ export async function buildMap(repo: GameRepository, playerId: string, now: numb
       }),
       garrisonAlive: r2(r.alive.garrison ?? 1),
       fortAlive: r2(r.alive.fort ?? 1),
+      breachRound: r.breachRound,
       winner: r.winner,
       endAt: r.endAt,
       involvesMe: targetId === playerId || fought.some((m) => m.playerId === playerId),

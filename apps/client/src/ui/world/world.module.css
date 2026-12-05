@@ -53,3 +53,4 @@
 .barAtt { background: linear-gradient(90deg, #b3261e, #e8573f); }
 .barDef { background: linear-gradient(90deg, #1f5fa8, #4c9be8); }
 .barWall { background: linear-gradient(90deg, #6b6156, #b3a58f); }
+.siegePhase { font-size: 12px; font-weight: 700; color: #f3e6c4; margin: -2px 0 6px; letter-spacing: 0.02em; }

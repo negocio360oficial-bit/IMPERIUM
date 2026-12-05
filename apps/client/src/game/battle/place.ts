@@ -57,6 +57,8 @@ export interface PlaceBattle {
   armies: { marchId: string; side: 'attack' | 'defense'; loss: number }[];
   rounds: number;
   startAt: number | null;
+  /** Ronda en la que cayó la muralla (0 = no había; null = resistió). */
+  breachRound: number | null;
 }
 
 export interface PlaceModel {
@@ -120,6 +122,7 @@ function battle(b: MapBattleDTO, reports: BattleReportDTO[] | null): PlaceBattle
     armies: b.armies ?? [{ marchId: b.marchId, side: 'attack', loss: b.attackerWon ? b.attackerLoss : 1 }],
     rounds: b.rounds ?? 1,
     startAt: b.startAt ?? null,
+    breachRound: b.breachRound ?? null,
   };
 }
 

@@ -19,11 +19,11 @@ test('asedio: el más fuerte gana en varias rondas y pierde menos', () => {
   assert.equal(r.endAt, T0 + r.rounds.length * R);
 });
 
-test('asedio: fuerzas igualadas → resiste el defensor al agotar las rondas', () => {
+test("asedio: fuerzas igualadas → resiste el defensor (empate o rondas agotadas)", () => {
   // 10 lanceros atacan (ataque 100) contra muralla sin tropas de defensa 100 aprox.: misma fuerza.
   const r = simulateSiege(input({ armies: [{ id: 'a', side: 'attack', joinAt: T0, troops: troops(18) }], garrison: troops(10) }));
   assert.equal(r.winner, 'defense');
-  assert.equal(r.rounds.length, SIEGE_BASE_ROUNDS);
+  assert.ok(r.rounds.length >= 8 && r.rounds.length <= SIEGE_BASE_ROUNDS);
 });
 
 test('asedio: es causal (lo que llega después no cambia el pasado) y se alarga con refuerzos', () => {
@@ -53,4 +53,35 @@ test('bajas enteras y nunca más de las enviadas', () => {
   assert.deepEqual(siegeLosses(troops(10, 3, 1), 0.5), troops(5, 2, 1));
   assert.deepEqual(siegeLosses(troops(10, 3, 1), 0), troops(10, 3, 1));
   assert.deepEqual(siegeLosses(troops(10, 3, 1), 1), troops(0, 0, 0));
+});
+
+test('etapas: primero cae la muralla (la guarnición sufre poco), luego se lucha dentro', () => {
+  const r = simulateSiege({
+    startAt: 0,
+    roundMs: 1000,
+    armies: [{ id: 'a', side: 'attack', joinAt: 0, troops: { spearman: 0, archer: 3000, cavalry: 2000 } }],
+    garrison: { spearman: 2000, archer: 500, cavalry: 0 },
+    wall: 12,
+    watchtower: 8,
+    until: Infinity,
+  });
+  assert.ok(r.breachRound !== null && r.breachRound >= 1, 'la muralla cae');
+  const atBreach = simulateSiege({
+    startAt: 0,
+    roundMs: 1000,
+    armies: [{ id: 'a', side: 'attack', joinAt: 0, troops: { spearman: 0, archer: 3000, cavalry: 2000 } }],
+    garrison: { spearman: 2000, archer: 500, cavalry: 0 },
+    wall: 12,
+    watchtower: 8,
+    until: r.breachRound! * 1000,
+  });
+  assert.ok(atBreach.alive.garrison! > 0.5, `la guarnición resiste el asalto a la muralla (${atBreach.alive.garrison})`);
+  assert.ok(atBreach.alive.fort! <= 0.35);
+  assert.equal(r.winner, 'attack');
+  assert.ok(r.rounds.length > r.breachRound!, 'tras la brecha se sigue luchando dentro');
+});
+
+test('sin muralla la brecha es inmediata (campamentos)', () => {
+  const r = simulateSiege({ startAt: 0, roundMs: 1000, armies: [{ id: 'a', side: 'attack', joinAt: 0, troops: { spearman: 100, archer: 0, cavalry: 0 } }], garrison: { spearman: 50, archer: 0, cavalry: 0 }, wall: 0, watchtower: 0, until: Infinity });
+  assert.equal(r.breachRound, 0);
 });
