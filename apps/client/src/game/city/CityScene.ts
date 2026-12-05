@@ -89,6 +89,8 @@ const TIER_LEVEL = [0, 1, 10, 20] as const;
 export class CityScene extends Phaser.Scene {
   /** Puerta principal (la que da al camino y al puente). */
   mainGate: Phaser.GameObjects.Image | null = null;
+  /** Piezas de la muralla frontal (la de la puerta), con su posición en la rejilla. */
+  frontWall: { img: Phaser.GameObjects.Image; gx: number; tower: boolean }[] = [];
   private siege: SiegeInit | null = null;
   private entities = new Map<BuildingType, BuildingEntity>();
   private walkers: Walker[] = [];
@@ -120,6 +122,11 @@ export class CityScene extends Phaser.Scene {
 
   get siegeMode() {
     return this.siege !== null;
+  }
+
+  /** Sprite de un edificio (el castillo, para el asalto final). */
+  buildingSprite(type: BuildingType): Phaser.GameObjects.Image | null {
+    return this.entities.get(type)?.sprite ?? null;
   }
 
   /** Centro (rejilla) y nivel visual de cada edificio construido. */
@@ -270,12 +277,18 @@ export class CityScene extends Phaser.Scene {
       if (gap) {
         this.mainGate = this.addSprite('gate_x', a, WALL_MAX, a + len + WALL_MAX + 0.7);
         parts.push(this.mainGate);
-      } else parts.push(this.addSprite(xs, a, WALL_MAX, a + len + WALL_MAX + 0.6));
+      } else {
+        const seg = this.addSprite(xs, a, WALL_MAX, a + len + WALL_MAX + 0.6);
+        parts.push(seg);
+        this.frontWall.push({ img: seg, gx: a + len / 2, tower: false });
+      }
       parts.push(gap ? this.addSprite('gate_y', WALL_MAX, a, WALL_MAX + a + len + 0.7) : this.addSprite(ys, WALL_MAX, a, WALL_MAX + a + len + 0.6));
     }
     const corner = (t: number) => t === WALL_MIN || t === WALL_MAX;
     const towerAt = (x: number, y: number) => {
-      parts.push(this.addSprite(corner(x) && corner(y) ? 'wall_tower_flag' : 'wall_tower', x, y, x + y + 0.9));
+      const tw = this.addSprite(corner(x) && corner(y) ? 'wall_tower_flag' : 'wall_tower', x, y, x + y + 0.9);
+      parts.push(tw);
+      if (y === WALL_MAX && x !== WALL_MAX) this.frontWall.push({ img: tw, gx: x, tower: true });
       const [lx, ly] = toWorld(x, y);
       this.lightSpots.push([lx, ly - 120, 1.1]);
     };

@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { totalTroops } from '@imperium/shared';
+import { audio } from '../../audio/audio';
 import { BattleScene, VIEW_H, VIEW_W, toBattle } from '../../game/battle/BattleScene';
 import { CityScene } from '../../game/city/CityScene';
 import { SiegeBattle } from '../../game/city/siegeBattle';
@@ -38,6 +39,12 @@ export function PlaceViewer({ placeRef }: { placeRef: PlaceRef }) {
   // Mientras el visor está abierto, el mapa se refresca a menudo (el servidor
   // resuelve los combates vencidos al pedirlo) y los informes tras cada batalla.
   const fighting = !!model?.attackers.some((a) => a.arriveAt <= now);
+  // Música de guerra mientras se ve una batalla en curso (o un ejército a punto de llegar).
+  const warMusic = !!model && ((!!model.siege && !model.siege.winner) || model.attackers.some((a) => a.arriveAt - now < 20_000));
+  useEffect(() => {
+    audio.setMusicMode(warMusic ? 'battle' : 'peace');
+  }, [warMusic]);
+  useEffect(() => () => audio.setMusicMode('peace'), []);
   useEffect(() => {
     void gameClient.loadMap();
     const id = window.setInterval(() => void gameClient.loadMap(), fighting ? 3000 : 8000);
@@ -228,15 +235,19 @@ function SiegeHud({ siege, now }: { siege: NonNullable<PlaceModel['siege']>; now
   const att = last ? last.attack : 1;
   const def = last ? last.defense : 1;
   const nextAt = siege.startAt + (siege.rounds.length + 1) * siege.roundMs;
+  const breached = siege.breachRound !== null && siege.breachRound <= siege.rounds.length;
   return (
     <div className={w.siegeHud}>
       <div className={w.siegeRound}>
         {siege.winner
           ? siege.winner === 'attack'
-            ? 'Las defensas han caído'
+            ? siege.targetKind === 'city'
+              ? 'El castillo ha caído'
+              : 'Campamento arrasado'
             : 'La defensa resiste'
           : `Ronda ${siege.rounds.length + 1} / ${siege.maxRounds} · ${fmtDuration(Math.max(0, nextAt - now))}`}
       </div>
+      {!siege.winner && siege.targetKind === 'city' && <div className={w.siegePhase}>{breached ? '⚔ ¡Brecha! Combate en las calles' : '🏰 Asalto a la muralla'}</div>}
       <div className={w.siegeBar}>
         <span>Atacantes</span>
         <i style={{ width: `${Math.round(att * 100)}%` }} className={w.barAtt} />
