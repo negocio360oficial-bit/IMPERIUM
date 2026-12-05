@@ -89,6 +89,8 @@ export interface PlaceModel {
   siege: MapSiegeDTO | null;
   /** Aspecto de cada edificio (0..3): el castillo real, visto desde fuera. */
   look: Record<BuildingType, 0 | 1 | 2 | 3> | null;
+  /** Aldea en una isla: el atacante llega por mar. */
+  island?: boolean;
 }
 
 const BANDIT = '#5b4636';
@@ -260,6 +262,7 @@ export function buildPlace(ref: PlaceRef, map: MapDTO, city: CityDTO | null, rep
       battles: battlesFor((b) => b.kind === 'village' && b.x === v.x && b.y === v.y),
       siege: map.sieges?.find((s) => s.targetKind === 'village' && s.targetId === v.id) ?? null,
       look: null,
+      island: v.island,
     };
   }
 
@@ -312,14 +315,18 @@ export function figuresFor(size: number): number {
 
 /** Reparte n figuras según la composición. */
 export function splitFigures(n: number, mix: Record<UnitType, number>): UnitType[] {
-  const out: UnitType[] = [];
   const order: UnitType[] = ['cavalry', 'swordsman', 'spearman', 'archer', 'catapult', 'warship', 'transport'];
-  const sum = UNIT_TYPES.reduce((a, u) => a + (mix[u] ?? 0), 0) || 1;
-  for (const u of order) {
-    const c = Math.round(((mix[u] ?? 0) / sum) * n);
-    for (let i = 0; i < c && out.length < n; i++) out.push(u);
-  }
-  while (out.length < n) out.push(order.find((u) => (mix[u] ?? 0) > 0) ?? 'spearman');
+  const present = order.filter((u) => (mix[u] ?? 0) > 0);
+  const sum = present.reduce((a, u) => a + mix[u], 0) || 1;
+  // Cada tipo presente se ve al menos una vez (catapultas y barcos suelen ser pocos);
+  // el resto de figuras se reparte en proporción.
+  const counts = new Map<UnitType, number>(present.map((u) => [u, 1]));
+  const rest = Math.max(0, n - present.length);
+  for (const u of present) counts.set(u, counts.get(u)! + Math.floor((mix[u] / sum) * rest));
+  let left = n - [...counts.values()].reduce((a, b) => a + b, 0);
+  for (const u of [...present].sort((a, b) => mix[b] - mix[a])) if (left-- > 0) counts.set(u, counts.get(u)! + 1);
+  const out = order.flatMap((u) => Array<UnitType>(counts.get(u) ?? 0).fill(u)).slice(0, Math.max(n, present.length));
+  while (out.length < n) out.push(present[0] ?? 'spearman');
   return out;
 }
 
