@@ -154,7 +154,7 @@ export function PlaceViewer({ placeRef }: { placeRef: PlaceRef }) {
       </div>
       <div className={p.stats}>
         <div className={p.stat}>
-          <small>{model.kind === 'camp' ? 'Bandidos' : model.kind === 'field' ? 'Ejército' : 'Señor'}</small>
+          <small>{model.key.startsWith('village:') ? 'Señor de la aldea' : model.kind === 'camp' ? 'Bandidos' : model.kind === 'field' ? 'Ejército' : 'Señor'}</small>
           <b>{model.owner}</b>
         </div>
         <div className={p.stat}>

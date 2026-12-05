@@ -8,10 +8,13 @@ import {
   bankHarvest,
   checkResearch,
   checkTrain,
+  checkCraft,
+  type ToolType,
   checkUpgrade,
   cityDefense,
   researchXp,
   trainingXp,
+  UNITS,
   troopUpkeep,
   cityPower,
   collectHarvest,
@@ -76,7 +79,8 @@ export interface RuleOptions {
 type DueItem =
   | { at: number; kind: 'building'; type: BuildingType }
   | { at: number; kind: 'research' }
-  | { at: number; kind: 'training'; batch: number };
+  | { at: number; kind: 'training'; batch: number }
+  | { at: number; kind: 'crafting'; job: number };
 
 /**
  * Completa obras, investigaciones y tandas de entrenamiento vencidas, en orden
@@ -93,6 +97,9 @@ export function completeDue(city: CityState, now: number, opts: RuleOptions) {
   city.training.forEach((b, i) => {
     if (b.endsAt <= now) due.push({ at: b.endsAt, kind: 'training', batch: i });
   });
+  city.crafting.forEach((j, i) => {
+    if (j.endsAt <= now) due.push({ at: j.endsAt, kind: 'crafting', job: i });
+  });
   if (due.length === 0) return null;
   due.sort((a, b) => a.at - b.at);
 
@@ -100,6 +107,7 @@ export function completeDue(city: CityState, now: number, opts: RuleOptions) {
   const ledger: LedgerEntry[] = [];
   const completed: CompletedEvent[] = [];
   const doneBatches = new Set<number>();
+  const doneJobs = new Set<number>();
   let xp = 0;
   for (const d of due) {
     next = settleResources(next, Math.max(d.at, next.resourcesAt), opts.gameSpeed);
@@ -127,6 +135,12 @@ export function completeDue(city: CityState, now: number, opts: RuleOptions) {
       xp += researchXp(job.targetLevel);
       completed.push({ kind: 'research', tech: job.tech, level: job.targetLevel });
       ledger.push({ requestId: null, reason: 'research_complete', delta: { tech: job.tech, level: job.targetLevel }, balanceAfter: next.resources });
+    } else if (d.kind === 'crafting') {
+      const j = next.crafting[d.job]!;
+      next.tools = { ...next.tools, [j.tool]: next.tools[j.tool] + j.count };
+      doneJobs.add(d.job);
+      completed.push({ kind: 'crafting', tool: j.tool, count: j.count });
+      ledger.push({ requestId: null, reason: 'craft_complete', delta: { tool: j.tool, count: j.count }, balanceAfter: next.resources });
     } else {
       const b = next.training[d.batch]!;
       next.troops = { ...next.troops, [b.unit]: next.troops[b.unit] + b.count };
@@ -137,6 +151,7 @@ export function completeDue(city: CityState, now: number, opts: RuleOptions) {
     }
   }
   next.training = next.training.filter((_, i) => !doneBatches.has(i));
+  next.crafting = next.crafting.filter((_, i) => !doneJobs.has(i));
   next = settleResources(next, now, opts.gameSpeed);
   return { city: next, ledger, xp, completed };
 }
@@ -166,11 +181,26 @@ export function startTraining(city: CityState, unit: UnitType, count: number, re
   const check = checkTrain(next, unit, count, { gameSpeed: opts.gameSpeed });
   if (!check.ok) throw new GameError(check.code ?? 'INVALID', check.message ?? 'Operación no válida.');
   next.resources = addResources(next.resources, check.cost, -1);
-  // Las tandas se entrenan una detrás de otra.
-  const startedAt = Math.max(now, ...next.training.map((b) => b.endsAt));
+  // Las tandas del mismo edificio (Cuartel, Taller o Puerto) se entrenan una detrás de otra.
+  const trainer = UNITS[unit].trainedAt;
+  const startedAt = Math.max(now, ...next.training.filter((b) => UNITS[b.unit].trainedAt === trainer).map((b) => b.endsAt));
   next.training = [...next.training, { unit, count, startedAt, endsAt: startedAt + check.timeSec * 1000 }];
   const ledger: LedgerEntry[] = [
     { requestId: reqId, reason: 'train_start', delta: { ...costDelta(check.cost), unit, count }, balanceAfter: next.resources },
+  ];
+  return { city: next, ledger, timeSec: check.timeSec };
+}
+
+/** Valida y encola una tanda de herramientas en el Taller de asedio. */
+export function startCraft(city: CityState, tool: ToolType, count: number, reqId: string, now: number, opts: RuleOptions) {
+  const next = settleResources(structuredClone(city), now, opts.gameSpeed);
+  const check = checkCraft(next, tool, count, { gameSpeed: opts.gameSpeed });
+  if (!check.ok) throw new GameError(check.code ?? 'INVALID', check.message ?? 'Operación no válida.');
+  next.resources = addResources(next.resources, check.cost, -1);
+  const startedAt = Math.max(now, ...next.crafting.map((j) => j.endsAt));
+  next.crafting = [...next.crafting, { tool, count, startedAt, endsAt: startedAt + check.timeSec * 1000 }];
+  const ledger: LedgerEntry[] = [
+    { requestId: reqId, reason: 'craft_start', delta: { ...costDelta(check.cost), tool, count }, balanceAfter: next.resources },
   ];
   return { city: next, ledger, timeSec: check.timeSec };
 }

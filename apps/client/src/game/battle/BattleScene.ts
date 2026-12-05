@@ -3,7 +3,7 @@ import { totalTroops, type UnitType } from '@imperium/shared';
 import { Channel } from '../bridge';
 import { SPRITES, spriteUrl } from '../art/sprites';
 import { rng } from '../art/iso';
-import { WALK_FRAMES, addFire, ensureFx, figure, figureOrigin, type FigureKind } from '../world/troopArt';
+import { WALK_FRAMES, addFire, ensureFx, hasUnitArt, loadUnits, setFigure, type FigureKind, type Pose } from '../world/troopArt';
 import { figuresFor, mixOf, splitFigures, type PlaceArmy, type PlaceBattle, type PlaceModel } from './place';
 
 /**
@@ -44,7 +44,12 @@ interface Soldier {
   /** Mira a la izquierda (defensores). */
   left: boolean;
   melee: boolean;
+  diedAt: number;
 }
+
+/** Escala de las figuras: personaje real (hoja 3D) o figura dibujada. */
+const ART_SCALE = 0.78;
+const DRAW_SCALE = 1.15;
 
 interface Group {
   army: PlaceArmy;
@@ -93,6 +98,7 @@ export class BattleScene extends Phaser.Scene {
 
   create() {
     ensureFx(this);
+    loadUnits(this);
     this.openedAt = this.now();
     this.cameras.main.setBackgroundColor('#4f7a35');
     this.sparks = this.add.particles(0, 0, 'fx:spark', {
@@ -224,14 +230,22 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private addSoldier(kind: FigureKind, color: string, x: number, y: number, left: boolean, seed: number): Soldier {
-    const [ox, oy] = figureOrigin(kind);
-    const img = this.add.image(x, y, figure(this, kind, color, 0)).setOrigin(ox, oy).setScale(kind === 'banner' ? 1.3 : 1.15).setDepth(y).setFlipX(left);
-    return { img, kind, color, phase: seed % WALK_FRAMES, hx: x, hy: y, dead: false, left, melee: kind !== 'archer' && kind !== 'banner' && kind !== 'cart' };
+    const img = this.add.image(x, y, '__DEFAULT').setDepth(y);
+    const s: Soldier = { img, kind, color, phase: seed % WALK_FRAMES, hx: x, hy: y, dead: false, left, melee: !['archer', 'banner', 'cart', 'catapult', 'transport', 'warship'].includes(kind), diedAt: 0 };
+    this.pose(s, 'idle', 0);
+    return s;
+  }
+
+  /** Fotograma y escala de una figura (personaje real si ya cargó). */
+  private pose(s: Soldier, pose: Pose, frame: number) {
+    setFigure(s.img, s.kind, s.color, frame, pose);
+    const unit = s.img.getData('fig') === 'unit';
+    s.img.setScale(s.kind === 'banner' ? 1.3 : unit ? ART_SCALE : DRAW_SCALE).setFlipX(s.left);
   }
 
   private formation(kinds: UnitType[], frontX: number, dir: 1 | -1, laneY: number) {
     // Columnas: caballería delante, después lanceros y arqueros detrás.
-    const order: UnitType[] = ['cavalry', 'spearman', 'archer'];
+    const order: UnitType[] = ['cavalry', 'swordsman', 'spearman', 'archer', 'catapult', 'warship', 'transport'];
     const sorted = [...kinds].sort((a, b) => order.indexOf(a) - order.indexOf(b));
     const perCol = 6;
     const r = rng(kinds.length * 31 + Math.round(frontX));
@@ -307,7 +321,7 @@ export class BattleScene extends Phaser.Scene {
       color: b.attackerColor,
       size,
       approx: !sent,
-      mix: sent ? mixOf(sent) : { spearman: 0.5, archer: 0.3, cavalry: 0.2 },
+      mix: sent ? mixOf(sent) : { spearman: 0.4, swordsman: 0.1, archer: 0.3, cavalry: 0.2, catapult: 0, transport: 0, warship: 0 },
       departAt: b.at - APPROACH_MS,
       arriveAt: b.at,
       isOwn: false,
@@ -413,9 +427,15 @@ export class BattleScene extends Phaser.Scene {
   private kill(s: Soldier) {
     if (s.dead) return;
     s.dead = true;
-    const dir = s.left ? 1 : -1;
-    this.tweens.add({ targets: s.img, angle: 90 * dir, y: s.img.y + 8, duration: 420, ease: 'Quad.easeIn' });
-    s.img.setTint(0x8a7a6a).setDepth(s.img.y - 30);
+    s.diedAt = this.time.now;
+    if (hasUnitArt(this, s.kind)) {
+      // El personaje real tiene su propia animación de caída.
+      s.img.setTint(0xb8aa9a).setDepth(s.img.y - 30);
+    } else {
+      const dir = s.left ? 1 : -1;
+      this.tweens.add({ targets: s.img, angle: 90 * dir, y: s.img.y + 8, duration: 420, ease: 'Quad.easeIn' });
+      s.img.setTint(0x8a7a6a).setDepth(s.img.y - 30);
+    }
     this.dust.emitParticleAt(s.img.x, s.img.y, 2);
   }
 
@@ -436,13 +456,17 @@ export class BattleScene extends Phaser.Scene {
       const inFight = arrived && !g.done;
       if (inFight) fighting = true;
       for (const s of g.soldiers) {
-        if (s.dead) continue;
+        if (s.dead) {
+          if (s.kind !== 'banner') this.pose(s, 'die', Math.floor((time - s.diedAt) / 110));
+          continue;
+        }
         const lunge = inFight && s.melee ? 26 + Math.sin(time * 0.012 + s.phase * 1.7) * 14 : 0;
         s.img.setPosition(s.hx - shift + lunge, s.hy);
         s.img.setVisible(prog > 0);
-        const moving = !arrived || inFight;
-        s.img.setTexture(figure(this, s.kind, s.color, moving ? step + s.phase : 0));
-        if (g.done && g.battle?.attackerWon) s.img.y = s.hy - Math.abs(Math.sin(time * 0.008 + s.phase)) * 6;
+        const won = g.done && g.battle?.attackerWon;
+        const pose: Pose = s.kind === 'banner' || !arrived ? 'walk' : inFight ? 'attack' : won ? 'cheer' : 'idle';
+        this.pose(s, pose, pose === 'idle' ? 0 : step + s.phase);
+        if (won && !hasUnitArt(this, s.kind)) s.img.y = s.hy - Math.abs(Math.sin(time * 0.008 + s.phase)) * 6;
       }
       if (resolving && g.resolveStart! > 0 && !g.done) {
         const p = Phaser.Math.Clamp((performance.now() - g.resolveStart!) / RESOLVE_MS, 0, 1);
@@ -451,11 +475,15 @@ export class BattleScene extends Phaser.Scene {
     }
     // Defensores: en guardia o combatiendo.
     for (const d of this.defenders) {
-      if (d.dead) continue;
+      if (d.dead) {
+        if (d.kind !== 'banner') this.pose(d, 'die', Math.floor((time - d.diedAt) / 110));
+        continue;
+      }
       const lunge = fighting && d.melee ? -(22 + Math.sin(time * 0.011 + d.phase * 2.1) * 12) : 0;
       d.img.setPosition(d.hx + lunge, d.hy);
-      const walking = fighting || (this.model.kind === 'field' && !!this.model.defender);
-      d.img.setTexture(figure(this, d.kind, d.color, walking ? step + d.phase : d.kind === 'banner' ? step : 0));
+      const marching = this.model.kind === 'field' && !!this.model.defender;
+      const pose: Pose = d.kind === 'banner' ? 'walk' : fighting ? 'attack' : marching ? 'walk' : 'idle';
+      this.pose(d, pose, pose === 'idle' ? 0 : step + d.phase);
     }
     // Batalla por rondas en curso: las bajas siguen lo que calcula el servidor.
     const siege = this.model.siege;

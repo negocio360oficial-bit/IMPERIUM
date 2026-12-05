@@ -1,4 +1,4 @@
-import { TECHS, UNITS, questById, totalTroops, type BuildingType, type MarchMission, type SpeedupMode, type TargetKind, type TechId, type TroopCounts, type UnitType } from '@imperium/shared';
+import { TECHS, TOOLS, UNITS, questById, totalTroops, type BuildingType, type MarchMission, type SpeedupMode, type TargetKind, type TechId, type ToolCounts, type ToolType, type TroopCounts, type UnitType } from '@imperium/shared';
 import { audio } from '../audio/audio';
 import { config } from '../config';
 import { toScene } from '../game/bridge';
@@ -81,9 +81,21 @@ class GameClient {
   }
 
   /** Envía tropas a un campamento o a otra ciudad. */
-  async march(targetKind: TargetKind, targetId: string, troops: TroopCounts, targetName: string, mission: MarchMission = 'attack'): Promise<Result> {
+  async march(targetKind: TargetKind, targetId: string, troops: TroopCounts, targetName: string, mission: MarchMission = 'attack', tools?: Partial<ToolCounts>): Promise<Result> {
     const text = mission === 'support' ? `${totalTroops(troops)} tropas van a reforzar ${targetName}.` : `${totalTroops(troops)} tropas en marcha hacia ${targetName}.`;
-    return this.guarded(() => this.transport.march(targetKind, targetId, troops, mission), text);
+    return this.guarded(() => this.transport.march(targetKind, targetId, troops, mission, tools), text);
+  }
+
+  /** Fabrica herramientas de asedio en el Taller. */
+  async craft(tool: ToolType, count: number): Promise<Result> {
+    return this.guarded(() => this.transport.craft(tool, count), `Fabricando ${count} × ${TOOLS[tool].name.toLowerCase()}.`);
+  }
+
+  /** Cobra el tributo acumulado de las aldeas propias. */
+  async collectVillages(): Promise<Result> {
+    const r = await this.guarded(() => this.transport.collectVillages(), 'Tributo de las aldeas cobrado.');
+    if (r.ok) void this.loadMap();
+    return r;
   }
 
   /** Acelera una marcha propia pagando gemas (lo valida y cobra el servidor). */

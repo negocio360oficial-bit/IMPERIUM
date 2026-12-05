@@ -116,25 +116,248 @@ function horse() {
   };
 }
 
+// ── Lanza (para el lancero) ────────────────────────────────────────────
+function spear() {
+  const wood = new THREE.MeshStandardMaterial({ color: '#7b5532', roughness: 0.8 });
+  const steel = new THREE.MeshStandardMaterial({ color: '#c9ccd2', roughness: 0.35, metalness: 0.7 });
+  const g = new THREE.Group();
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.04, 2.3, 8), wood);
+  shaft.position.y = 0.55;
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.32, 8), steel);
+  tip.position.y = 1.86;
+  const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.06, 8), steel);
+  ring.position.y = 1.68;
+  g.add(shaft, tip, ring);
+  g.traverse((o) => o.isMesh && (o.castShadow = true));
+  return g;
+}
+
+// ── Máquinas y barcos propios (low poly) ───────────────────────────────
+// Cada uno devuelve { group, pose(anim, p) } con p en [0,1) para el fotograma.
+const mat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.85, ...extra });
+const teamMat0 = () => {
+  const m = mat('#c0392b', { roughness: 0.8 });
+  m.userData.team = true;
+  return m;
+};
+const rbox = (w, h, d, m, r = 0.04) => new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 2, r), m);
+
+function catapult() {
+  const wood = mat('#8a5a32');
+  const dark = mat('#5b3a1e');
+  const iron = mat('#55585e', { metalness: 0.5, roughness: 0.5 });
+  const g = new THREE.Group();
+  const body = new THREE.Group();
+  g.add(body);
+  // Bastidor a lo largo de +Z (hacia delante).
+  for (const s of [-1, 1]) {
+    const rail = rbox(0.14, 0.14, 1.9, wood);
+    rail.position.set(0.42 * s, 0.42, 0);
+    body.add(rail);
+    const post = rbox(0.12, 0.9, 0.12, dark);
+    post.position.set(0.36 * s, 0.9, 0.18);
+    post.rotation.x = -0.12;
+    body.add(post);
+  }
+  for (const z of [-0.75, 0.75]) {
+    const cross = rbox(0.98, 0.12, 0.14, wood);
+    cross.position.set(0, 0.42, z);
+    body.add(cross);
+  }
+  const axle = rbox(0.8, 0.1, 0.1, iron);
+  axle.position.set(0, 1.28, 0.12);
+  body.add(axle);
+  const wheels = [];
+  for (const [x, z] of [[-0.55, 0.6], [0.55, 0.6], [-0.55, -0.6], [0.55, -0.6]]) {
+    const w = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.1, 12), dark);
+    w.rotation.z = Math.PI / 2;
+    w.position.set(x, 0.3, z);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.12, 8), iron);
+    hub.rotation.z = Math.PI / 2;
+    hub.position.copy(w.position);
+    body.add(w, hub);
+    wheels.push(w);
+  }
+  // Brazo con cazoleta: gira sobre el eje.
+  const arm = new THREE.Group();
+  arm.position.set(0, 1.28, 0.12);
+  const beam = rbox(0.12, 0.12, 1.6, wood);
+  beam.position.z = -0.6;
+  const cup = rbox(0.34, 0.12, 0.34, dark);
+  cup.position.set(0, 0.08, -1.35);
+  const stone = new THREE.Mesh(new THREE.IcosahedronGeometry(0.13, 0), mat('#8d8d86'));
+  stone.position.set(0, 0.22, -1.35);
+  const pennant = rbox(0.02, 0.26, 0.34, teamMat0(), 0.01);
+  pennant.position.set(0, 0.3, 0.32);
+  arm.add(beam, cup, stone, pennant);
+  body.add(arm);
+  // Lona del color del reino sobre el bastidor trasero.
+  const tarp = rbox(0.9, 0.08, 0.5, teamMat0(), 0.03);
+  tarp.position.set(0, 0.52, -0.6);
+  body.add(tarp);
+  g.traverse((o) => o.isMesh && (o.castShadow = true));
+  const rest = -0.35;
+  return {
+    group: g,
+    pose(anim, p) {
+      body.rotation.set(0, 0, 0);
+      body.position.set(0, 0, 0);
+      stone.visible = true;
+      let a = rest;
+      if (anim === 'walk') for (const w of wheels) w.rotation.x = p * Math.PI * 2;
+      if (anim === 'attack') {
+        // Carga lenta, disparo rápido, rebote.
+        a = p < 0.5 ? rest - p * 0.5 : p < 0.67 ? rest - 0.25 + ((p - 0.5) / 0.17) * 1.7 : 1.45 - (p - 0.67) * 1.2;
+        stone.visible = p < 0.6;
+        body.rotation.x = p > 0.55 && p < 0.8 ? -0.05 : 0;
+      }
+      if (anim === 'cheer') a = rest + Math.sin(p * Math.PI * 2) * 0.08;
+      if (anim === 'die') {
+        a = rest + p * 0.9;
+        body.rotation.z = p * 0.45;
+        body.position.y = -p * 0.25;
+        stone.visible = false;
+      }
+      arm.rotation.x = a;
+    },
+  };
+}
+
+function ship(kind) {
+  const war = kind === 'warship';
+  const hullM = mat(war ? '#5a3a22' : '#8a5f38');
+  const deck = mat('#b58a58');
+  const dark = mat('#3d2716');
+  const g = new THREE.Group();
+  const body = new THREE.Group();
+  g.add(body);
+  const L = war ? 3.0 : 2.6;
+  const W = war ? 0.95 : 1.05;
+  // Casco: caja estrechada en proa y popa.
+  const shape = new THREE.Shape();
+  shape.moveTo(0, L / 2 + 0.25);
+  shape.quadraticCurveTo(W / 2, L / 2 - 0.1, W / 2, L / 4);
+  shape.lineTo(W / 2, -L / 2 + 0.25);
+  shape.quadraticCurveTo(W / 2, -L / 2, 0, -L / 2 - 0.05);
+  shape.quadraticCurveTo(-W / 2, -L / 2, -W / 2, -L / 2 + 0.25);
+  shape.lineTo(-W / 2, L / 4);
+  shape.quadraticCurveTo(-W / 2, L / 2 - 0.1, 0, L / 2 + 0.25);
+  const hull = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 0.5, bevelEnabled: true, bevelSize: 0.05, bevelThickness: 0.05, bevelSegments: 2 }), hullM);
+  hull.rotation.x = Math.PI / 2;
+  hull.position.y = 0.55;
+  body.add(hull);
+  const top = new THREE.Mesh(new THREE.ShapeGeometry(shape), deck);
+  top.rotation.x = -Math.PI / 2;
+  top.scale.setScalar(0.9);
+  top.position.y = 0.56;
+  body.add(top);
+  const stripe = rbox(W + 0.06, 0.08, L * 0.8, teamMat0(), 0.03);
+  stripe.position.y = 0.42;
+  body.add(stripe);
+  // Mástil y vela (color del reino).
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 2.1, 8), dark);
+  mast.position.set(0, 1.6, 0.1);
+  const yard = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.5, 6), dark);
+  yard.rotation.z = Math.PI / 2;
+  yard.position.set(0, 2.45, 0.1);
+  const sail = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.1, 6, 4), teamMat0());
+  sail.material.side = THREE.DoubleSide;
+  sail.position.set(0, 1.88, 0.16);
+  const sp = sail.geometry.attributes.position;
+  for (let i = 0; i < sp.count; i++) sp.setZ(i, 0.18 * Math.cos((sp.getX(i) / 1.4) * Math.PI));
+  sail.geometry.computeVertexNormals();
+  body.add(mast, yard, sail);
+  const oars = [];
+  if (war) {
+    // Remos y espolón; escudos en la borda.
+    for (const s of [-1, 1]) {
+      for (let k = 0; k < 4; k++) {
+        const o = new THREE.Group();
+        o.position.set((W / 2) * s, 0.6, -0.8 + k * 0.5);
+        const blade = rbox(0.9, 0.04, 0.06, dark, 0.01);
+        blade.position.x = 0.4 * s;
+        o.add(blade);
+        o.userData.s = s;
+        body.add(o);
+        oars.push(o);
+        const shield = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.04, 10), k % 2 ? teamMat0() : mat('#c9b27a'));
+        shield.rotation.z = Math.PI / 2;
+        shield.position.set((W / 2 + 0.03) * s, 0.72, -0.75 + k * 0.5);
+        body.add(shield);
+      }
+    }
+    const ram = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.5, 6), mat('#8a6a3a', { metalness: 0.6, roughness: 0.4 }));
+    ram.rotation.x = Math.PI / 2;
+    ram.position.set(0, 0.25, L / 2 + 0.35);
+    body.add(ram);
+  } else {
+    // Carga: barriles y fardos.
+    for (const [x, z] of [[-0.2, -0.6], [0.22, -0.7], [0, 0.7]]) {
+      const b = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.3, 8), mat('#7a5230'));
+      b.position.set(x, 0.72, z);
+      body.add(b);
+    }
+    const crate = rbox(0.34, 0.3, 0.34, mat('#a07a48'));
+    crate.position.set(0.15, 0.72, 0.95);
+    body.add(crate);
+  }
+  g.traverse((o) => o.isMesh && (o.castShadow = true));
+  return {
+    group: g,
+    water: true,
+    pose(anim, p) {
+      const w = Math.sin(p * Math.PI * 2);
+      body.position.set(0, -0.25 + w * 0.04, 0);
+      body.rotation.set(w * 0.03, 0, Math.cos(p * Math.PI * 2) * 0.04);
+      for (const o of oars) o.rotation.y = (anim === 'walk' || anim === 'attack' ? Math.sin(p * Math.PI * 2) * 0.45 : 0) * o.userData.s;
+      if (anim === 'attack') body.rotation.x += Math.max(0, Math.sin(p * Math.PI * 2)) * 0.08;
+      if (anim === 'die') {
+        body.rotation.z = p * 0.7;
+        body.rotation.x = -p * 0.25;
+        body.position.y = -0.25 - p * 0.9;
+      }
+    },
+  };
+}
+
 /**
  * job = { name, model, show: string[], team: string[], horse?: bool, scale, cell:{w,h,ax,ay},
  *         anims: [{ key, clip, frames, loop, horseMode }], dirs: [{key, rot}] }
  * Devuelve las hojas (base y máscara) con una fila por anim×dir.
  */
 window.renderUnit = async (job) => {
-  const gltf = await load(job.model);
   const scene = new THREE.Scene();
   const root = new THREE.Group();
   scene.add(root);
+  const machine = job.machine ? (job.machine === 'catapult' ? catapult() : ship(job.machine)) : null;
+  const gltf = machine ? { scene: new THREE.Group(), animations: [] } : await load(job.model);
+  if (machine) {
+    machine.group.scale.setScalar(job.scale ?? 1);
+    root.add(machine.group);
+  }
   const char = gltf.scene;
-  char.traverse((o) => {
+  const added = [];
+  if (!machine) for (const pr of job.props ?? []) {
+    // Accesorio propio en un hueso de la mano (p. ej. la lanza).
+    let bone = null;
+    char.traverse((o) => o.name === pr.bone && (bone = o));
+    if (!bone) throw new Error(`hueso ${pr.bone} no existe`);
+    const prop = pr.kind === 'spear' ? spear() : null;
+    prop.rotation.set(...(pr.rot ?? [0, 0, 0]));
+    prop.position.set(...(pr.pos ?? [0, 0, 0]));
+    prop.scale.setScalar(pr.scale ?? 1);
+    prop.traverse((o) => (o.userData.prop = true));
+    bone.add(prop);
+    added.push(prop);
+  }
+  if (!machine) char.traverse((o) => {
     if (o.isMesh || o.isSkinnedMesh) {
       o.castShadow = true;
       o.frustumCulled = false;
       const keep = !job.hideAll?.length || true;
       const weapon = job.weapons.some((w) => o.name === w);
       const body = job.body.some((b) => o.name.startsWith(b));
-      o.visible = weapon || body;
+      o.visible = weapon || body || !!o.userData.prop;
       o.userData.team = job.team.some((t) => o.name.startsWith(t));
     }
   });
@@ -204,7 +427,29 @@ window.renderUnit = async (job) => {
 
   const layout = [];
   let row = 0;
+  if (machine?.water) ground.material.opacity = 0.18;
   for (const a of job.anims) {
+    if (machine) {
+      for (const d of job.dirs) {
+        root.rotation.y = (d.rot * Math.PI) / 180;
+        for (let i = 0; i < a.frames; i++) {
+          const p = a.loop ? i / a.frames : a.frames === 1 ? 0 : i / (a.frames - 1);
+          machine.pose(a.key, p);
+          scene.updateMatrixWorld(true);
+          ground.visible = true;
+          for (const m of meshes) m.material = originals.get(m);
+          renderer.render(scene, cam);
+          sg.drawImage(renderer.domElement, i * CW, row * CH, CW, CH);
+          ground.visible = false;
+          for (const m of meshes) m.material = m.material?.userData?.team ? teamMat : hideMat;
+          renderer.render(scene, cam);
+          mg.drawImage(renderer.domElement, i * CW, row * CH, CW, CH);
+        }
+        layout.push({ anim: a.key, dir: d.key, row, frames: a.frames });
+        row++;
+      }
+      continue;
+    }
     let clip = gltf.animations.find((c) => c.name === a.clip);
     if (!clip) throw new Error(`clip ${a.clip} no existe en ${job.model}`);
     if (a.upper) {
@@ -251,6 +496,9 @@ window.renderUnit = async (job) => {
     }
   }
   for (const m of meshes) m.material = originals.get(m);
+  // El modelo se comparte entre tropas: se quitan los accesorios y se suelta de esta escena.
+  for (const pr of added) pr.parent?.remove(pr);
+  mixer.stopAllAction();
   return { base: sheet.toDataURL('image/webp', 0.92), mask: mask.toDataURL('image/webp', 0.92), cols, rows, layout };
 };
 

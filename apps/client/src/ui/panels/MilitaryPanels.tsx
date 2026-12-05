@@ -6,6 +6,12 @@ import {
   TECHS,
   TECH_IDS,
   TRAINING_QUEUE_SLOTS,
+  CRAFT_QUEUE_SLOTS,
+  TOOLS,
+  TOOL_TYPES,
+  TOOL_STOCK_MAX,
+  craftBatch,
+  checkCraft,
   UNITS,
   UNIT_TYPES,
   checkResearch,
@@ -14,6 +20,7 @@ import {
   type CityDTO,
   type Resources,
   type TechId,
+  type ToolType,
   type UnitType,
 } from '@imperium/shared';
 import { toScene } from '../../game/bridge';
@@ -56,7 +63,7 @@ function Progress({ startedAt, endsAt, now }: { startedAt: number; endsAt: numbe
   );
 }
 
-function goBuild(type: 'academy' | 'barracks') {
+function goBuild(type: 'academy' | 'barracks' | 'workshop' | 'harbor') {
   toScene.emit('focus', type);
   useGame.getState().openPanel({ kind: 'building', type });
 }
@@ -142,6 +149,89 @@ export function ResearchPanel() {
   );
 }
 
+// ── Taller de asedio: herramientas ──────────────────────────────────────
+function ToolsSection({ city, res, speed, online, now }: { city: CityDTO; res: Resources; speed: number; online: boolean; now: number }) {
+  const level = city.buildings.workshop.level;
+  return (
+    <div className={p.section}>
+      <h3 className="title">
+        Herramientas de asedio (máx. {fmt(craftBatch(level))} por tanda · cola {city.crafting.length}/{CRAFT_QUEUE_SLOTS})
+      </h3>
+      <p className={p.desc}>
+        Las de ataque viajan con tus ejércitos (elígelas al atacar) y se gastan en la batalla. Las de defensa se usan solas cuando atacan tu
+        ciudad (hasta {TOOLS.oil.maxPerBattle} de cada una por batalla). Máximo {TOOL_STOCK_MAX} guardadas de cada tipo.
+      </p>
+      {TOOL_TYPES.map((t) => (
+        <CraftRow key={t} tool={t} city={city} res={res} speed={speed} online={online} />
+      ))}
+      {city.crafting.map((j, i) => (
+        <div key={`${j.tool}-${j.endsAt}`} className={p.row}>
+          <div className={p.grow}>
+            <b>
+              {fmt(j.count)} × {TOOLS[j.tool].name.toLowerCase()}
+            </b>
+            {j.startedAt <= now ? (
+              <Progress startedAt={j.startedAt} endsAt={j.endsAt} now={now} />
+            ) : (
+              <div className={p.desc}>En espera (empieza cuando termine la tanda {i}).</div>
+            )}
+          </div>
+          <div className={p.timer}>
+            <ClockIcon size={16} /> {fmtDuration(j.endsAt - now)}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function CraftRow({ tool, city, res, speed, online }: { tool: ToolType; city: CityDTO; res: Resources; speed: number; online: boolean }) {
+  const def = TOOLS[tool];
+  const state = asState(city, res);
+  const [count, setCount] = useState(1);
+  const [busy, setBusy] = useState(false);
+  const maxCount = craftBatch(city.buildings.workshop.level);
+  const n = Math.max(1, Math.min(count, maxCount));
+  const check = checkCraft(state, tool, n, { gameSpeed: speed });
+  const locked = check.code === 'REQUIREMENT';
+
+  async function craft() {
+    setBusy(true);
+    const r = await gameClient.craft(tool, n);
+    setBusy(false);
+    if (r.ok) setCount(1);
+  }
+
+  return (
+    <div className={`${p.row} ${locked ? p.dim : ''}`}>
+      <div className={p.grow}>
+        <b>{def.name}</b> <span className={`${p.tag} ${def.side === 'attack' ? p.locked : p.ready}`}>{def.side === 'attack' ? 'Ataque' : 'Defensa'}</span>{' '}
+        <span className={`${p.tag} ${p.ready}`}>{fmt(city.tools[tool])} guardadas</span>
+        <div className={p.desc}>
+          {def.description} Máx. {def.maxPerBattle} por batalla.
+        </div>
+        {locked ? (
+          <div className={p.err}>{check.message}</div>
+        ) : (
+          <>
+            <div className={p.trainForm}>
+              <input type="range" min={1} max={maxCount} value={n} onChange={(e) => setCount(Number(e.target.value))} aria-label={`Cantidad de ${def.name}`} />
+              <input type="number" min={1} max={maxCount} value={n} onChange={(e) => setCount(Math.floor(Number(e.target.value) || 1))} className={p.countInput} />
+            </div>
+            <CostLine cost={check.cost} res={res} timeSec={check.timeSec} />
+            {!check.ok && <div className={p.err}>{check.message}</div>}
+          </>
+        )}
+      </div>
+      {!locked && (
+        <button className="btn btn-green" disabled={!check.ok || !online || busy} onClick={craft}>
+          {busy ? 'Enviando…' : 'Fabricar'}
+        </button>
+      )}
+    </div>
+  );
+}
+
 // ── Cuartel ─────────────────────────────────────────────────────────────
 function maxAffordable(cost: Partial<Resources>, res: Resources): number {
   let n = Infinity;
@@ -222,8 +312,12 @@ export function ArmyPanel() {
   const online = useGame((st) => st.status === 'online');
   const res = useLiveResources() ?? city.resources;
   const now = useServerNow(500);
-  const barracks = city.buildings.barracks.level;
   const d = city.defense;
+  const trainers = [
+    { b: 'barracks' as const, hint: 'Construye el Cuartel para entrenar lanceros, espadachines, arqueros y caballería.' },
+    { b: 'workshop' as const, hint: 'Construye el Taller de asedio para fabricar catapultas y herramientas.' },
+    { b: 'harbor' as const, hint: 'Construye el Puerto para botar barcos de transporte y de guerra (necesarios para llegar a las islas).' },
+  ];
 
   return (
     <Modal title="Cuartel · Ejército" onClose={close} icon={<SwordIcon size={30} />} wide>
@@ -248,19 +342,28 @@ export function ArmyPanel() {
         </button>
       </div>
 
-      {barracks === 0 ? (
-        <div className={p.info}>
-          Construye el Cuartel para entrenar tropas.{' '}
-          <button className="btn btn-secondary" onClick={() => goBuild('barracks')}>Ir al Cuartel</button>
-        </div>
-      ) : (
-        <div className={p.section}>
-          <h3 className="title">Entrenar (máx. {fmt(maxBatch(barracks))} por tanda · cola {city.training.length}/{TRAINING_QUEUE_SLOTS})</h3>
-          {UNIT_TYPES.map((u) => (
-            <TrainRow key={u} unit={u} city={city} res={res} speed={speed} online={online} />
-          ))}
-        </div>
-      )}
+      {trainers.map(({ b, hint }) => {
+        const level = city.buildings[b].level;
+        const units = UNIT_TYPES.filter((u) => UNITS[u].trainedAt === b);
+        const queued = city.training.filter((j) => UNITS[j.unit].trainedAt === b).length;
+        return level === 0 ? (
+          <div key={b} className={p.info}>
+            {hint}{' '}
+            <button className="btn btn-secondary" onClick={() => goBuild(b)}>Ir a {BUILDINGS[b].name}</button>
+          </div>
+        ) : (
+          <div key={b} className={p.section}>
+            <h3 className="title">
+              {BUILDINGS[b].name} Nv. {level} (máx. {fmt(maxBatch(level, units[0]))} por tanda · cola {queued}/{TRAINING_QUEUE_SLOTS})
+            </h3>
+            {units.map((u) => (
+              <TrainRow key={u} unit={u} city={city} res={res} speed={speed} online={online} />
+            ))}
+          </div>
+        );
+      })}
+
+      {city.buildings.workshop.level > 0 && <ToolsSection city={city} res={res} speed={speed} online={online} now={now} />}
 
       {city.training.length > 0 && (
         <div className={p.section}>

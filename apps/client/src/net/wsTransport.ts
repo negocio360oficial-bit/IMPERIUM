@@ -9,6 +9,8 @@ import {
   type UnitType,
   type ClientMessage,
   type ServerMessage,
+  type ToolCounts,
+  type ToolType,
 } from '@imperium/shared';
 import { getAccessToken } from '../auth/session';
 import { config } from '../config';
@@ -199,8 +201,16 @@ export class WsTransport implements GameTransport {
     return this.request((reqId) => ({ type: 'city.train', reqId, unit, count }));
   }
 
-  march(targetKind: TargetKind, targetId: string, troops: TroopCounts, mission: MarchMission): Promise<Result> {
-    return this.request((reqId) => ({ type: 'army.march', reqId, targetKind, targetId, troops, mission }));
+  march(targetKind: TargetKind, targetId: string, troops: TroopCounts, mission: MarchMission, tools?: Partial<ToolCounts>): Promise<Result> {
+    return this.request((reqId) => ({ type: 'army.march', reqId, targetKind, targetId, troops, mission, tools }));
+  }
+
+  craft(tool: ToolType, count: number): Promise<Result> {
+    return this.request((reqId) => ({ type: 'city.craft', reqId, tool, count }));
+  }
+
+  collectVillages(): Promise<Result> {
+    return this.request((reqId) => ({ type: 'village.collect', reqId }));
   }
 
   speedup(marchId: string, mode: SpeedupMode): Promise<Result> {

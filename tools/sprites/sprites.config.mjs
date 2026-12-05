@@ -13,6 +13,7 @@ const B = (n, c = COLOR) => `buildings/${c}/building_${n}_${c}`;
 const N = (n) => `buildings/neutral/${n}`;
 const NAT = (n) => `decoration/nature/${n}`;
 const P = (n) => `decoration/props/${n}`;
+const T = (n) => `tiles/${n}`;
 
 /** Parcela w×d: centro. */
 const mid = (w, d) => ({ x: w / 2, z: d / 2 });
@@ -118,6 +119,27 @@ const buildings = {
     if (t >= 3) parts.push({ m: P('barrel'), x: 2.85, z: 2.0, s: 1.3 }, { m: P('crate_A_small'), x: 1.4, z: 2.85, s: 1.2 });
     return parts;
   },
+  workshop: (t) => {
+    // Taller de asedio: torre-catapulta, madera y escaleras de asalto.
+    const parts = [{ m: B('lumbermill'), x: 1.3, z: 1.3, s: 1.6 }];
+    parts.push({ m: P('ladder'), x: 2.7, z: 0.6, s: 1.3, rot: -90 }, { m: P('resource_lumber'), x: 2.6, z: 2.5, s: 1.3, rot: 20 });
+    if (t >= 2) parts.push({ m: B('tower_catapult'), x: 0.6, z: 2.5, s: 0.9 }, { m: P('crate_long_A'), x: 1.6, z: 2.8, s: 1.1 });
+    if (t >= 3) parts.push({ m: P('weaponrack'), x: 2.85, z: 1.5, s: 1.2, rot: -90 }, { m: P('flag_red'), x: 2.7, z: 0.2, s: 1.4 });
+    return parts;
+  },
+  harbor: (t) => {
+    // Puerto: agua, muelle de madera y molino de agua.
+    const parts = [
+      { m: T('base/hex_water'), x: 1.9, z: 1.7, s: 1.55, sy: 0.08 },
+      { m: B('watermill'), x: 0.95, z: 1.0, s: 1.25, rot: 90 },
+      { m: P('pallet'), x: 2.1, z: 2.3, s: 1.3 },
+      { m: P('pallet'), x: 2.6, z: 2.3, s: 1.3 },
+      { m: N('fence_wood_straight'), x: 2.35, z: 2.75, s: 0.9 },
+    ];
+    if (t >= 2) parts.push({ m: P('barrel'), x: 0.5, z: 2.6, s: 1.2 }, { m: P('crate_A_big'), x: 1.1, z: 2.7, s: 1.1 });
+    if (t >= 3) parts.push({ m: P('sack'), x: 0.4, z: 2.0, s: 1.2 }, { m: P('flag_red'), x: 2.8, z: 2.9, s: 1.4 });
+    return parts;
+  },
   watchtower: (t) => {
     const c = mid(2, 2);
     if (t === 1) return [{ m: B('tower_base'), ...c, s: 1.55 }];
@@ -128,7 +150,7 @@ const buildings = {
 
 const SIZES = {
   castle: [7, 7], town_hall: [3, 3], academy: [3, 3], sawmill: [3, 3], farm: [3, 3], quarry: [3, 3],
-  iron_mine: [3, 3], warehouse: [3, 3], barracks: [4, 3], smithy: [3, 3], market: [3, 3], watchtower: [2, 2],
+  iron_mine: [3, 3], warehouse: [3, 3], barracks: [4, 3], smithy: [3, 3], market: [3, 3], watchtower: [2, 2], workshop: [3, 3], harbor: [3, 3],
 };
 
 const jobs = [];

@@ -462,7 +462,7 @@ export class SiegeBattle {
       color: b.attackerColor,
       size: sent ? totalTroops(sent) : 40,
       approx: !sent,
-      mix: sent ? mixOf(sent) : { spearman: 0.5, archer: 0.3, cavalry: 0.2 },
+      mix: sent ? mixOf(sent) : { spearman: 0.4, swordsman: 0.1, archer: 0.3, cavalry: 0.2, catapult: 0, transport: 0, warship: 0 },
       departAt: b.at - APPROACH_MS,
       arriveAt: (b.startAt ?? b.at) - 1,
       isOwn: false,

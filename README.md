@@ -73,5 +73,5 @@ supabase functions deploy game
 
 Modelos 3D de edificios y naturaleza: [KayKit Medieval Hexagon Pack](https://kaylousberg.itch.io/kaykit-medieval-hexagon) por Kay Lousberg (CC0). Los sprites se generan con `tools/sprites`.
 
-Personajes de las tropas (caballero, ballestero encapuchado y sus animaciones): [KayKit Adventurers Character Pack](https://kaylousberg.itch.io/kaykit-adventurers) por Kay Lousberg (CC0). Las hojas de sprites se generan con `node tools/sprites/units.mjs`; el caballo de la caballería es un modelo propio hecho con geometría en ese mismo script.
+Personajes de las tropas (caballero, ballestero encapuchado y sus animaciones): [KayKit Adventurers Character Pack](https://kaylousberg.itch.io/kaykit-adventurers) por Kay Lousberg (CC0). Las hojas de sprites se generan con `node tools/sprites/units.mjs`; el caballo de la caballería, la lanza, la catapulta y los barcos son modelos propios hechos con geometría en ese mismo script.
 

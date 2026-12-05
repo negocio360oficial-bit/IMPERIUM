@@ -17,8 +17,10 @@ import {
   type NewPlayerInput,
   type PlayerRecord,
   type ReportRecord,
+  type VillageRecord,
 } from './repository.js';
 import { generateCamps } from '../world/camps.js';
+import { generateVillages } from '../world/villages.js';
 
 /**
  * Persistencia en memoria con la misma semántica que la base de datos
@@ -35,6 +37,7 @@ export class MemoryRepository implements GameRepository {
   private requestIds = new Set<string>();
   private marches = new Map<string, MarchRecord>();
   private camps = new Map<string, CampRecord>(generateCamps().map((c) => [c.id, { ...c, defeatedUntil: null }]));
+  private villages = new Map<string, VillageRecord>(generateVillages().map((v) => [v.id, { ...v, ownerId: null, collectedAt: 0 }]));
   private reports: ReportRecord[] = [];
   private seq = 0;
 
@@ -83,6 +86,12 @@ export class MemoryRepository implements GameRepository {
       const camp = this.camps.get(cd.id);
       if (!camp || (camp.defeatedUntil !== null && camp.defeatedUntil > cd.at)) throw new VersionConflictError();
     }
+    const vc = effects?.villageCapture;
+    if (vc && (!this.villages.has(vc.id) || this.villages.get(vc.id)!.ownerId !== vc.expectedOwner)) throw new VersionConflictError();
+    for (const c of effects?.villageCollect ?? []) {
+      const v = this.villages.get(c.id);
+      if (!v || v.ownerId !== city.playerId || v.collectedAt !== c.expectedCollectedAt) throw new VersionConflictError();
+    }
     if (effects?.marchInsert) this.marches.set(effects.marchInsert.id, structuredClone(effects.marchInsert));
     for (const t of trs) {
       const m = this.marches.get(t.id)!;
@@ -93,6 +102,8 @@ export class MemoryRepository implements GameRepository {
       if (p) p.xp += g.xp;
     }
     if (cd) this.camps.get(cd.id)!.defeatedUntil = cd.until;
+    if (vc) Object.assign(this.villages.get(vc.id)!, { ownerId: vc.owner, collectedAt: vc.at });
+    for (const c of effects?.villageCollect ?? []) this.villages.get(c.id)!.collectedAt = c.at;
     for (const r of effects?.reports ?? []) this.reports.push(structuredClone(r));
     for (const l of ledger) if (l.requestId) this.requestIds.add(`${city.playerId}:${l.requestId}`);
     const version = expectedVersion + 1;
@@ -179,6 +190,15 @@ export class MemoryRepository implements GameRepository {
     return c ? { ...c } : null;
   }
 
+  async listVillages() {
+    return [...this.villages.values()].map((v) => ({ ...v }));
+  }
+
+  async getVillage(id: string) {
+    const v = this.villages.get(id);
+    return v ? { ...v } : null;
+  }
+
   async listMapCities(): Promise<MapCityRecord[]> {
     return [...this.players.values()].map((p) => ({
       playerId: p.id,
@@ -201,7 +221,7 @@ export class MemoryRepository implements GameRepository {
       .map((m) => structuredClone(m));
   }
 
-  async listTargetMarches(kind: 'camp' | 'city', targetId: string) {
+  async listTargetMarches(kind: 'camp' | 'city' | 'village', targetId: string) {
     return [...this.marches.values()]
       .filter((m) => m.targetKind === kind && m.targetId === targetId && m.state === 'outbound')
       .sort((a, b) => a.arriveAt - b.arriveAt)

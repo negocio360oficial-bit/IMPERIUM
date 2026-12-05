@@ -47,7 +47,18 @@ const UNITS = [
     name: 'spearman',
     model: 'Knight',
     body: ['Knight_'],
-    weapons: ['1H_Sword', 'Round_Shield'],
+    weapons: ['Round_Shield'],
+    team: ['Knight_Cape'],
+    // Lanza propia en la mano derecha (KayKit no trae lanzas).
+    props: [{ bone: 'handslotr', kind: 'spear', rot: [-Math.PI / 2, 0, 0], pos: [0, 0, 0] }],
+    cell: { w: 84, h: 96, ax: 42, ay: 80 },
+    anims: COMMON({ key: 'attack', clip: '1H_Melee_Attack_Stab', frames: 6, loop: true }),
+  },
+  {
+    name: 'swordsman',
+    model: 'Knight',
+    body: ['Knight_'],
+    weapons: ['1H_Sword', 'Rectangle_Shield', 'Knight_Helmet'],
     team: ['Knight_Cape'],
     cell: { w: 84, h: 84, ax: 42, ay: 72 },
     anims: COMMON({ key: 'attack', clip: '1H_Melee_Attack_Chop', frames: 6, loop: true }),
@@ -81,6 +92,20 @@ const UNITS = [
     ],
   },
 ];
+
+// Máquinas y barcos: geometría propia (sin personaje ni clips).
+const MACHINE_ANIMS = [
+  { key: 'walk', frames: 8, loop: true },
+  { key: 'idle', frames: 1, loop: true },
+  { key: 'attack', frames: 6, loop: true },
+  { key: 'die', frames: 6, loop: false },
+  { key: 'cheer', frames: 6, loop: true },
+];
+UNITS.push(
+  { name: 'catapult', machine: 'catapult', scale: 0.9, cell: { w: 112, h: 104, ax: 56, ay: 76 }, anims: MACHINE_ANIMS },
+  { name: 'transport', machine: 'transport', scale: 0.8, cell: { w: 136, h: 120, ax: 68, ay: 82 }, anims: MACHINE_ANIMS },
+  { name: 'warship', machine: 'warship', scale: 0.8, cell: { w: 144, h: 124, ax: 72, ay: 84 }, anims: MACHINE_ANIMS },
+);
 
 const roots = { '/three/': join(here, 'node_modules/three/'), '/chars/': chars + '/', '/': here + '/' };
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.glb': 'model/gltf-binary', '.png': 'image/png' };

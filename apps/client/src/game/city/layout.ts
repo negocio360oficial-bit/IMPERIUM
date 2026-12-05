@@ -31,6 +31,8 @@ export const BUILDING_PLOTS: Record<Exclude<BuildingType, 'wall'>, Plot> = {
   watchtower: { x: 26.2, y: 35.1, w: 2, d: 2 },
   quarry: { x: 29, y: 9, w: 3, d: 3 },
   iron_mine: { x: 36, y: 11, w: 3, d: 3 },
+  workshop: { x: 20.6, y: 25, w: 3, d: 3 },
+  harbor: { x: 29.5, y: 35, w: 3, d: 3 },
 };
 
 /** Puertas de la muralla. `axis` indica la orientación del lienzo de muralla. */

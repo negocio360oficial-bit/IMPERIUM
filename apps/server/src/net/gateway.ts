@@ -142,8 +142,16 @@ export class Gateway {
           await this.game.train(c.userId, msg.reqId, msg.unit, msg.count);
           return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true });
         }
+        case 'city.craft': {
+          await this.game.craft(c.userId, msg.reqId, msg.tool, msg.count);
+          return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true });
+        }
+        case 'village.collect': {
+          const gained = await this.game.collectVillages(c.userId, msg.reqId);
+          return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true, gained });
+        }
         case 'army.march': {
-          await this.game.march(c.userId, msg.reqId, { kind: msg.targetKind, id: msg.targetId }, msg.troops, msg.mission ?? 'attack');
+          await this.game.march(c.userId, msg.reqId, { kind: msg.targetKind, id: msg.targetId }, msg.troops, msg.mission ?? 'attack', msg.tools ?? null);
           return this.raw(c, { type: 'result', reqId: msg.reqId, ok: true });
         }
         case 'army.speedup': {

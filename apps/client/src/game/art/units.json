@@ -1,6 +1,55 @@
 {
  "spearman": {
   "w": 84,
+  "h": 96,
+  "ax": 42,
+  "ay": 80,
+  "cols": 8,
+  "rows": {
+   "walk:f": {
+    "row": 0,
+    "frames": 8
+   },
+   "walk:b": {
+    "row": 1,
+    "frames": 8
+   },
+   "idle:f": {
+    "row": 2,
+    "frames": 1
+   },
+   "idle:b": {
+    "row": 3,
+    "frames": 1
+   },
+   "attack:f": {
+    "row": 4,
+    "frames": 6
+   },
+   "attack:b": {
+    "row": 5,
+    "frames": 6
+   },
+   "die:f": {
+    "row": 6,
+    "frames": 6
+   },
+   "die:b": {
+    "row": 7,
+    "frames": 6
+   },
+   "cheer:f": {
+    "row": 8,
+    "frames": 6
+   },
+   "cheer:b": {
+    "row": 9,
+    "frames": 6
+   }
+  }
+ },
+ "swordsman": {
+  "w": 84,
   "h": 84,
   "ax": 42,
   "ay": 72,
@@ -102,6 +151,153 @@
   "h": 128,
   "ax": 56,
   "ay": 106,
+  "cols": 8,
+  "rows": {
+   "walk:f": {
+    "row": 0,
+    "frames": 8
+   },
+   "walk:b": {
+    "row": 1,
+    "frames": 8
+   },
+   "idle:f": {
+    "row": 2,
+    "frames": 1
+   },
+   "idle:b": {
+    "row": 3,
+    "frames": 1
+   },
+   "attack:f": {
+    "row": 4,
+    "frames": 6
+   },
+   "attack:b": {
+    "row": 5,
+    "frames": 6
+   },
+   "die:f": {
+    "row": 6,
+    "frames": 6
+   },
+   "die:b": {
+    "row": 7,
+    "frames": 6
+   },
+   "cheer:f": {
+    "row": 8,
+    "frames": 6
+   },
+   "cheer:b": {
+    "row": 9,
+    "frames": 6
+   }
+  }
+ },
+ "catapult": {
+  "w": 112,
+  "h": 104,
+  "ax": 56,
+  "ay": 76,
+  "cols": 8,
+  "rows": {
+   "walk:f": {
+    "row": 0,
+    "frames": 8
+   },
+   "walk:b": {
+    "row": 1,
+    "frames": 8
+   },
+   "idle:f": {
+    "row": 2,
+    "frames": 1
+   },
+   "idle:b": {
+    "row": 3,
+    "frames": 1
+   },
+   "attack:f": {
+    "row": 4,
+    "frames": 6
+   },
+   "attack:b": {
+    "row": 5,
+    "frames": 6
+   },
+   "die:f": {
+    "row": 6,
+    "frames": 6
+   },
+   "die:b": {
+    "row": 7,
+    "frames": 6
+   },
+   "cheer:f": {
+    "row": 8,
+    "frames": 6
+   },
+   "cheer:b": {
+    "row": 9,
+    "frames": 6
+   }
+  }
+ },
+ "transport": {
+  "w": 136,
+  "h": 120,
+  "ax": 68,
+  "ay": 82,
+  "cols": 8,
+  "rows": {
+   "walk:f": {
+    "row": 0,
+    "frames": 8
+   },
+   "walk:b": {
+    "row": 1,
+    "frames": 8
+   },
+   "idle:f": {
+    "row": 2,
+    "frames": 1
+   },
+   "idle:b": {
+    "row": 3,
+    "frames": 1
+   },
+   "attack:f": {
+    "row": 4,
+    "frames": 6
+   },
+   "attack:b": {
+    "row": 5,
+    "frames": 6
+   },
+   "die:f": {
+    "row": 6,
+    "frames": 6
+   },
+   "die:b": {
+    "row": 7,
+    "frames": 6
+   },
+   "cheer:f": {
+    "row": 8,
+    "frames": 6
+   },
+   "cheer:b": {
+    "row": 9,
+    "frames": 6
+   }
+  }
+ },
+ "warship": {
+  "w": 144,
+  "h": 124,
+  "ax": 72,
+  "ay": 84,
   "cols": 8,
   "rows": {
    "walk:f": {

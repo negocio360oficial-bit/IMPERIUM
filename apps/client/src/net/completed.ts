@@ -1,4 +1,4 @@
-import { BUILDINGS, TECHS, UNITS, type CompletedEvent } from '@imperium/shared';
+import { BUILDINGS, TECHS, TOOLS, UNITS, type CompletedEvent } from '@imperium/shared';
 import { audio } from '../audio/audio';
 import { useGame } from '../state/gameStore';
 
@@ -11,8 +11,13 @@ export function completedText(e: CompletedEvent): string {
       return `Investigación completada: ${TECHS[e.tech].name} nivel ${e.level}.`;
     case 'training':
       return e.count === 1
-        ? `1 ${UNITS[e.unit].name.toLowerCase()} listo en el Cuartel.`
-        : `${e.count} ${UNITS[e.unit].plural.toLowerCase()} listos en el Cuartel.`;
+        ? `1 ${UNITS[e.unit].name.toLowerCase()} listo en el ${BUILDINGS[UNITS[e.unit].trainedAt].name}.`
+        : `${e.count} ${UNITS[e.unit].plural.toLowerCase()} listos en el ${BUILDINGS[UNITS[e.unit].trainedAt].name}.`;
+    case 'crafting':
+      return `Taller: ${e.count} × ${TOOLS[e.tool].name.toLowerCase()} listo${e.count === 1 ? '' : 's'}.`;
+    case 'village':
+      if (e.captured) return `¡Has conquistado ${e.target}! Ahora te paga tributo.`;
+      return e.lost ? `Has perdido la aldea ${e.target}.` : `No has podido tomar ${e.target}.`;
     case 'battle':
       if (e.ambush) {
         if (e.role === 'attacker') return e.win ? `¡Emboscada con éxito contra ${e.opponent}!` : `Tu emboscada contra ${e.opponent} ha fracasado.`;
@@ -30,11 +35,11 @@ export function completedText(e: CompletedEvent): string {
 }
 
 const tone = (e: CompletedEvent) =>
-  e.kind === 'battle' && ((e.role === 'attacker' && !e.win) || (e.role === 'defender' && e.win)) ? 'error' : 'success';
+  e.kind === 'village' && !e.captured ? 'error' : e.kind === 'battle' && ((e.role === 'attacker' && !e.win) || (e.role === 'defender' && e.win)) ? 'error' : 'success';
 
 export function notifyCompleted(list: CompletedEvent[]) {
   for (const e of list) useGame.getState().notify(completedText(e), tone(e));
   // Batalla o regreso: el mapa (campamentos saqueados) y los informes se recargan.
-  if (list.some((e) => e.kind === 'battle' || e.kind === 'return' || e.kind === 'missed')) useGame.getState().bumpWar();
+  if (list.some((e) => e.kind === 'battle' || e.kind === 'return' || e.kind === 'missed' || e.kind === 'village')) useGame.getState().bumpWar();
   if (list.length) audio.play('complete');
 }

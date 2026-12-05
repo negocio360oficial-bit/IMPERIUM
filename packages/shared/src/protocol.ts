@@ -6,6 +6,7 @@ import { TECH_IDS, type TechId } from './research.js';
 import type { Resources } from './resources.js';
 import type { MarchMission, TargetKind } from './war.js';
 import type { SiegeSide } from './siege.js';
+import { TOOL_TYPES, type ToolType } from './tools.js';
 
 /**
  * Protocolo WebSocket cliente <-> servidor de juego.
@@ -16,12 +17,15 @@ export const MAX_CHAT_LENGTH = 240;
 export const MAX_MESSAGE_BYTES = 4096;
 
 const reqId = z.string().uuid();
-const troopsInput = z.object({ spearman: z.number().int().min(0).max(100_000), archer: z.number().int().min(0).max(100_000), cavalry: z.number().int().min(0).max(100_000) });
+const troopCount = z.number().int().min(0).max(100_000).default(0);
+const troopsInput = z.object(Object.fromEntries(UNIT_TYPES.map((u) => [u, troopCount])) as Record<UnitType, typeof troopCount>);
+const toolsInput = z.object(Object.fromEntries(TOOL_TYPES.map((t) => [t, z.number().int().min(0).max(100).default(0)]))).partial().optional();
 const marchTarget = {
-  targetKind: z.enum(['camp', 'city', 'march']),
+  targetKind: z.enum(['camp', 'city', 'march', 'village']),
   targetId: z.string().uuid(),
   troops: troopsInput,
   mission: z.enum(['attack', 'support']).optional(),
+  tools: toolsInput,
 };
 
 export const ClientMessageSchema = z.discriminatedUnion('type', [
@@ -34,6 +38,8 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('city.research'), reqId, tech: z.enum(TECH_IDS) }),
   z.object({ type: z.literal('city.train'), reqId, unit: z.enum(UNIT_TYPES), count: z.number().int().min(1).max(1000) }),
   z.object({ type: z.literal('army.march'), reqId, ...marchTarget }),
+  z.object({ type: z.literal('city.craft'), reqId, tool: z.enum(TOOL_TYPES), count: z.number().int().min(1).max(100) }),
+  z.object({ type: z.literal('village.collect'), reqId }),
   z.object({ type: z.literal('army.speedup'), reqId, marchId: z.string().uuid(), mode: z.enum(['half', 'instant']) }),
   z.object({ type: z.literal('world.map'), reqId }),
   z.object({ type: z.literal('reports.list'), reqId }),
@@ -222,7 +228,7 @@ export interface SiegeArmyDTO {
 export interface MapSiegeDTO {
   /** Marcha que la empezó. */
   id: string;
-  targetKind: 'camp' | 'city';
+  targetKind: 'camp' | 'city' | 'village';
   targetId: string;
   x: number;
   y: number;
@@ -246,6 +252,24 @@ export interface MapSiegeDTO {
   involvesMe: boolean;
 }
 
+export interface VillageDTO {
+  id: string;
+  name: string;
+  level: number;
+  x: number;
+  y: number;
+  /** En una isla: solo se llega por mar con barcos de transporte. */
+  island: boolean;
+  ownerId: string | null;
+  ownerName: string | null;
+  color: string | null;
+  isOwn: boolean;
+  /** Solo para tus aldeas: tributo acumulado listo para recoger. */
+  tribute?: Partial<Resources>;
+  /** Solo para tus aldeas: instante en que se llena el tope de tributo. */
+  fullAt?: number;
+}
+
 export interface CampDTO {
   id: string;
   name: string;
@@ -260,6 +284,7 @@ export interface MapDTO {
   size: number;
   cities: MapCityDTO[];
   camps: CampDTO[];
+  villages: VillageDTO[];
   marches: WorldMarchDTO[];
   battles: MapBattleDTO[];
   sieges: MapSiegeDTO[];
@@ -284,6 +309,10 @@ export interface BattleReportDTO {
   wall: number;
   watchtower: number;
   loot: Partial<Resources>;
+  /** Aldeas: el atacante se quedó con la aldea. */
+  villageCaptured?: boolean;
+  /** Herramientas de defensa que gastó la ciudad (aceite, estacas, flechas). */
+  defenseTools?: Partial<Record<ToolType, number>>;
   /** Batallas por rondas: duración y cada ejército participante. */
   rounds?: number;
   startAt?: number;
@@ -306,6 +335,8 @@ export type CompletedEvent =
   | { kind: 'building'; building: BuildingType; level: number }
   | { kind: 'research'; tech: TechId; level: number }
   | { kind: 'training'; unit: UnitType; count: number }
+  | { kind: 'crafting'; tool: ToolType; count: number }
+  | { kind: 'village'; target: string; captured: boolean; lost?: boolean }
   | { kind: 'battle'; role: 'attacker' | 'defender'; win: boolean; target: string; opponent: string; ambush?: boolean; support?: boolean }
   | { kind: 'return'; target: string; loot: Partial<Resources> }
   | { kind: 'missed'; target: string };
@@ -379,6 +410,8 @@ export const EdgeRequestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('research'), reqId, tech: z.enum(TECH_IDS) }),
   z.object({ action: z.literal('train'), reqId, unit: z.enum(UNIT_TYPES), count: z.number().int().min(1).max(1000) }),
   z.object({ action: z.literal('march'), reqId, ...marchTarget }),
+  z.object({ action: z.literal('craft'), reqId, tool: z.enum(TOOL_TYPES), count: z.number().int().min(1).max(100) }),
+  z.object({ action: z.literal('collectVillages'), reqId }),
   z.object({ action: z.literal('speedup'), reqId, marchId: z.string().uuid(), mode: z.enum(['half', 'instant']) }),
   z.object({ action: z.literal('map') }),
   z.object({ action: z.literal('reports') }),
@@ -401,7 +434,7 @@ export interface EdgeState {
 
 export type EdgeResponse =
   | ({ ok: true; action: 'bootstrap'; world: WorldDTO; map: MapDTO; events: GameEventDTO[]; chat: ChatMessageDTO[] } & EdgeState)
-  | ({ ok: true; action: 'sync' | 'upgrade' | 'collect' | 'claimQuest' | 'research' | 'train' | 'march' | 'speedup'; gained?: Partial<Resources> } & EdgeState)
+  | ({ ok: true; action: 'sync' | 'upgrade' | 'collect' | 'claimQuest' | 'research' | 'train' | 'march' | 'speedup' | 'craft' | 'collectVillages'; gained?: Partial<Resources> } & EdgeState)
   | ({ ok: true; action: 'map'; map: MapDTO } & EdgeState)
   | ({ ok: true; action: 'reports'; reports: BattleReportDTO[] } & EdgeState)
   | { ok: true; action: 'chat'; message: ChatMessageDTO }

@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test src/**/*.test.ts",
     "build:edge": "esbuild src/edge/deno.ts --bundle --format=esm --platform=neutral --target=es2022 --main-fields=module,main --alias:@imperium/shared=../../packages/shared/src/index.ts --alias:@supabase/supabase-js=npm:@supabase/supabase-js@2.120.0 --alias:zod=npm:zod@3.25.76 --external:npm:* --minify-whitespace --banner:js='// GENERADO por `npm run build:edge` (apps/server/src/edge). No editar a mano.' --outfile=../../supabase/functions/game/index.ts",
-    "camps:sql": "tsx -e \"import('./src/world/camps.ts').then(m => console.log(m.campsSql()))\""
+    "camps:sql": "tsx -e \"import('./src/world/camps.ts').then(m => console.log(m.campsSql()))\"",
+    "villages:sql": "tsx -e \"import('./src/world/villages.ts').then(m => console.log(m.villagesSql()))\""
   },
   "dependencies": {
     "@imperium/shared": "*",

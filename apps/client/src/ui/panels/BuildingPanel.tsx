@@ -101,9 +101,9 @@ export function BuildingPanel({ type }: { type: BuildingType }) {
         </div>
       </div>
 
-      {(type === 'academy' || type === 'barracks') && b.level > 0 && (
+      {(type === 'academy' || type === 'barracks' || type === 'workshop' || type === 'harbor') && b.level > 0 && (
         <button className={`btn ${p.linkBtn}`} onClick={() => useGame.getState().openPanel({ kind: type === 'academy' ? 'research' : 'army' })}>
-          {type === 'academy' ? 'Abrir investigación' : 'Entrenar tropas'}
+          {type === 'academy' ? 'Abrir investigación' : type === 'workshop' ? 'Catapultas y herramientas' : type === 'harbor' ? 'Botar barcos' : 'Entrenar tropas'}
         </button>
       )}
 

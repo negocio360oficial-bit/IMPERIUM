@@ -7,6 +7,10 @@ import {
   campDefense,
   campLoot,
   tileDistance,
+  totalTroops,
+  villageGuards,
+  villageTributePerHour,
+  VILLAGE_TRIBUTE_CAP_H,
   type MapDTO,
   type MapSiegeDTO,
   type MarchMission,
@@ -176,9 +180,9 @@ function mixText(m: WorldMarchDTO) {
 
 function TargetCard({ selected, map, now }: { selected: WorldPick; map: MapDTO; now: number }) {
   const home = ownTile(map);
-  const attack = (kind: 'camp' | 'city' | 'march', id: string, mission: MarchMission = 'attack') =>
+  const attack = (kind: 'camp' | 'city' | 'march' | 'village', id: string, mission: MarchMission = 'attack') =>
     useGame.getState().openPanel({ kind: 'attack', targetKind: kind, targetId: id, mission });
-  const siegeAt = (kind: 'camp' | 'city', id: string) => map.sieges?.find((s) => s.targetKind === kind && s.targetId === id);
+  const siegeAt = (kind: 'camp' | 'city' | 'village', id: string) => map.sieges?.find((s) => s.targetKind === kind && s.targetId === id);
   const siegeLine = (s: MapSiegeDTO | undefined) =>
     s ? (
       <p className={w.alert}>
@@ -186,7 +190,7 @@ function TargetCard({ selected, map, now }: { selected: WorldPick; map: MapDTO; 
         tropas ahora, se unirán en la ronda en que lleguen.
       </p>
     ) : null;
-  const incomingTo = (kind: 'camp' | 'city' | 'march', id: string) => map.marches.filter((m) => m.state === 'outbound' && m.targetKind === kind && m.targetId === id);
+  const incomingTo = (kind: 'camp' | 'city' | 'march' | 'village', id: string) => map.marches.filter((m) => m.state === 'outbound' && m.targetKind === kind && m.targetId === id);
 
   if (!selected) {
     return (
@@ -229,6 +233,48 @@ function TargetCard({ selected, map, now }: { selected: WorldPick; map: MapDTO; 
           <button className="btn btn-green" onClick={() => attack('camp', c.id)}>
             <SwordIcon size={18} /> Atacar
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (selected.kind === 'village') {
+    const v = map.villages?.find((x) => x.id === selected.id);
+    if (!v) return null;
+    const coming = incomingTo('village', v.id);
+    const tribute = v.tribute ? Object.values(v.tribute).reduce((a, n) => a + (n ?? 0), 0) : 0;
+    const per = villageTributePerHour(v.level, v.island);
+    return (
+      <div className={`panel ${w.card}`}>
+        <h3 className="title">{v.name}{v.isOwn ? ' (tuya)' : ''}</h3>
+        <div className={w.facts}>
+          <span>Nivel <b>{v.level}</b></span>
+          <span>Casilla <b>{v.x}:{v.y}</b></span>
+          <span>Distancia <b>{tileDistance(home, v).toFixed(1)}</b></span>
+          <span>Señor <b>{v.ownerName ?? 'libre'}</b></span>
+          <span>Milicia <b>{fmt(totalTroops(villageGuards(v.level, v.island)))}</b></span>
+        </div>
+        {siegeLine(siegeAt('village', v.id)) ??
+          (coming.length > 0 && <p className={w.alert}>⚔ {coming.length === 1 ? 'Un ejército va' : `${coming.length} ejércitos van`} hacia aquí.</p>)}
+        <p className={w.dim}>
+          {v.island ? 'Isla: solo se llega en barco (construye el Puerto). ' : ''}
+          Tributo: {fmt(per.wood ?? 0)} de madera, piedra y comida, {fmt(per.iron ?? 0)} de hierro y {fmt(per.gold ?? 0)} de oro por hora de juego (se acumula
+          hasta {VILLAGE_TRIBUTE_CAP_H} h).
+          {v.isOwn && ` Acumulado: ${fmt(tribute)}${v.fullAt && v.fullAt <= now ? ' (lleno).' : '.'}`}
+        </p>
+        <div className={w.actions}>
+          <button className="btn btn-secondary" onClick={() => enter(selected)}>
+            Entrar
+          </button>
+          {v.isOwn ? (
+            <button className="btn btn-green" disabled={tribute <= 0} onClick={() => void gameClient.collectVillages()}>
+              Cobrar tributo
+            </button>
+          ) : (
+            <button className="btn btn-green" onClick={() => attack('village', v.id)}>
+              <SwordIcon size={18} /> {v.ownerId ? 'Conquistar' : 'Tomar aldea'}
+            </button>
+          )}
         </div>
       </div>
     );
@@ -339,20 +385,24 @@ function TargetCard({ selected, map, now }: { selected: WorldPick; map: MapDTO; 
 }
 
 /** Para el panel de ataque: objetivo actual desde el mapa guardado. */
-export function useTarget(kind: 'camp' | 'city' | 'march', id: string) {
+export function useTarget(kind: 'camp' | 'city' | 'march' | 'village', id: string) {
   const map = useGame((st) => st.map);
   return useMemo(() => {
     if (!map) return null;
     const home = ownTile(map);
     if (kind === 'camp') {
       const camp = map.camps.find((c) => c.id === id);
-      return camp ? { name: `${camp.name} (Nv. ${camp.level})`, distance: tileDistance(home, camp), camp, city: null, march: null, home } : null;
+      return camp ? { name: `${camp.name} (Nv. ${camp.level})`, distance: tileDistance(home, camp), camp, city: null, march: null, village: null, home } : null;
+    }
+    if (kind === 'village') {
+      const village = map.villages?.find((v) => v.id === id);
+      return village ? { name: `${village.name} (Nv. ${village.level})`, distance: tileDistance(home, village), camp: null, city: null, march: null, village, home } : null;
     }
     if (kind === 'march') {
       const march = map.marches.find((m) => m.id === id);
-      return march ? { name: `ejército de ${march.ownerName}`, distance: 0, camp: null, city: null, march, home } : null;
+      return march ? { name: `ejército de ${march.ownerName}`, distance: 0, camp: null, city: null, march, village: null, home } : null;
     }
     const city = map.cities.find((c) => c.playerId === id);
-    return city ? { name: city.name, distance: tileDistance(home, city), camp: null, city, march: null, home } : null;
+    return city ? { name: city.name, distance: tileDistance(home, city), camp: null, city, march: null, village: null, home } : null;
   }, [map, kind, id]);
 }

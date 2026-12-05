@@ -1,3 +1,4 @@
+import { CRAFT_QUEUE_SLOTS, TOOLS, TOOL_STOCK_MAX, craftBatch, craftCost, craftTimeSec, type CraftJob, type ToolCounts, type ToolType } from './tools.js';
 import { BUILDINGS, BUILDING_TYPES, type BuildingType } from './buildings.js';
 import {
   RESOURCE_KEYS,
@@ -83,6 +84,10 @@ export interface CityState {
   troops: TroopCounts;
   /** Tandas de entrenamiento del Cuartel, en orden. */
   training: TrainingBatch[];
+  /** Herramientas de asedio almacenadas (Taller). */
+  tools: ToolCounts;
+  /** Tandas de fabricación del Taller, en orden. */
+  crafting: CraftJob[];
   /** Versión para control de concurrencia optimista en persistencia. */
   version: number;
 }
@@ -362,21 +367,22 @@ export interface TrainCheck {
 
 export function checkTrain(city: CityState, unit: UnitType, count: number, opts: { gameSpeed: number }): TrainCheck {
   const def = UNITS[unit];
-  const barracksLevel = city.buildings.barracks.level;
-  const maxCount = maxBatch(barracksLevel);
+  const trainer = def.trainedAt;
+  const barracksLevel = city.buildings[trainer].level;
+  const maxCount = maxBatch(barracksLevel, unit);
   const n = Math.max(0, Math.floor(count));
   const cost = trainCost(unit, n);
   const timeSec = trainTimeSec(unit, Math.max(1, n), { gameSpeed: opts.gameSpeed, barracksLevel, research: city.research });
   const base: TrainCheck = { ok: false, cost, timeSec, missing: {}, maxCount };
-  if (barracksLevel <= 0) return { ...base, code: 'NO_BARRACKS', message: 'Construye el Cuartel para entrenar tropas.' };
+  if (barracksLevel <= 0) return { ...base, code: 'NO_BARRACKS', message: `Construye el ${BUILDINGS[trainer].name} para entrenar ${def.name}.` };
   const unmet = def.needs.filter((r) => city.buildings[r.building].level < r.level);
   if (unmet.length) {
     const txt = unmet.map((u) => `${BUILDINGS[u.building].name} Nv. ${u.level}`).join(', ');
     return { ...base, code: 'REQUIREMENT', message: `Requiere: ${txt}.` };
   }
   if (n < 1 || n > maxCount) return { ...base, code: 'BAD_COUNT', message: `Puedes entrenar entre 1 y ${maxCount} por tanda.` };
-  if (city.training.length >= TRAINING_QUEUE_SLOTS) {
-    return { ...base, code: 'QUEUE_FULL', message: 'La cola del Cuartel está llena.' };
+  if (city.training.filter((j) => UNITS[j.unit].trainedAt === trainer).length >= TRAINING_QUEUE_SLOTS) {
+    return { ...base, code: 'QUEUE_FULL', message: `La cola del ${BUILDINGS[trainer].name} está llena.` };
   }
   if (!hasEnough(city.resources, cost)) {
     return { ...base, code: 'INSUFFICIENT_RESOURCES', message: 'Recursos insuficientes.', missing: missingResources(city.resources, cost) };
@@ -404,4 +410,35 @@ export function levelFromXp(xp: number): number {
   let lvl = 1;
   while (lvl < 100 && xp >= xpForLevel(lvl + 1)) lvl++;
   return lvl;
+}
+
+export interface CraftCheck {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  cost: Partial<Resources>;
+  timeSec: number;
+  missing: Partial<Resources>;
+  maxCount: number;
+}
+
+/** Valida la fabricación de herramientas en el Taller de asedio. */
+export function checkCraft(city: CityState, tool: ToolType, count: number, opts: { gameSpeed: number }): CraftCheck {
+  const def = TOOLS[tool];
+  const level = city.buildings.workshop.level;
+  const maxCount = craftBatch(level);
+  const n = Math.max(0, Math.floor(count));
+  const cost = craftCost(tool, n);
+  const timeSec = craftTimeSec(tool, Math.max(1, n), { gameSpeed: opts.gameSpeed, workshopLevel: level });
+  const base: CraftCheck = { ok: false, cost, timeSec, missing: {}, maxCount };
+  if (level <= 0) return { ...base, code: 'NO_WORKSHOP', message: 'Construye el Taller de asedio para fabricar herramientas.' };
+  if (level < def.workshop) return { ...base, code: 'REQUIREMENT', message: `Requiere: Taller de asedio Nv. ${def.workshop}.` };
+  if (n < 1 || n > maxCount) return { ...base, code: 'BAD_COUNT', message: `Puedes fabricar entre 1 y ${maxCount} por tanda.` };
+  const queued = city.crafting.filter((j) => j.tool === tool).reduce((a, j) => a + j.count, 0);
+  if (city.tools[tool] + queued + n > TOOL_STOCK_MAX) return { ...base, code: 'STOCK_FULL', message: `Solo puedes guardar ${TOOL_STOCK_MAX} de cada herramienta.` };
+  if (city.crafting.length >= CRAFT_QUEUE_SLOTS) return { ...base, code: 'QUEUE_FULL', message: 'La cola del Taller está llena.' };
+  if (!hasEnough(city.resources, cost)) {
+    return { ...base, code: 'INSUFFICIENT_RESOURCES', message: 'Recursos insuficientes.', missing: missingResources(city.resources, cost) };
+  }
+  return { ...base, ok: true };
 }

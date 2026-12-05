@@ -8,6 +8,7 @@ import type {
   KingdomKind,
   Resources,
   TargetKind,
+  ToolCounts,
   TroopCounts,
 } from '@imperium/shared';
 
@@ -87,7 +88,10 @@ export type LedgerReason =
   | 'march_start'
   | 'march_return'
   | 'raid_loss'
-  | 'speedup';
+  | 'speedup'
+  | 'craft_start'
+  | 'craft_complete'
+  | 'village_tribute';
 
 export interface LedgerEntry {
   requestId: string | null;
@@ -101,6 +105,9 @@ export interface LedgerEntry {
     troops?: TroopCounts;
     march?: string;
     gems?: number;
+    tool?: string;
+    tools?: Partial<ToolCounts>;
+    villages?: string[];
   };
   balanceAfter: Resources;
 }
@@ -127,6 +134,8 @@ export interface MarchRecord {
   /** Solo emboscadas: tramo en el que estaba el ejército objetivo al salir. */
   targetPhase: 'outbound' | 'returning' | null;
   troops: TroopCounts;
+  /** Herramientas de asalto que lleva (se gastan en la batalla). */
+  tools: Partial<ToolCounts>;
   loot: Partial<Resources>;
   state: MarchState;
   departAt: number;
@@ -141,6 +150,18 @@ export interface CampRecord {
   x: number;
   y: number;
   defeatedUntil: number | null;
+}
+
+export interface VillageRecord {
+  id: string;
+  name: string;
+  level: number;
+  x: number;
+  y: number;
+  island: boolean;
+  ownerId: string | null;
+  /** Desde cuándo se acumula el tributo del dueño actual. */
+  collectedAt: number;
 }
 
 export interface ReportRecord {
@@ -200,6 +221,10 @@ export interface WarEffects {
   xpGrants?: { playerId: string; xp: number }[];
   /** Solo se aplica si el campamento no estaba ya saqueado en `at`. */
   campDefeat?: { id: string; until: number; at: number };
+  /** Cambio de dueño de una aldea (o reinicio del tributo): solo si sigue siendo de `expectedOwner`. */
+  villageCapture?: { id: string; expectedOwner: string | null; owner: string | null; at: number };
+  /** Tributo recogido: solo si la aldea sigue siendo del jugador y nadie lo recogió antes. */
+  villageCollect?: { id: string; expectedCollectedAt: number; at: number }[];
 }
 
 export interface NewPlayerInput {
@@ -273,7 +298,9 @@ export interface GameRepository {
   /** Todas las marchas en camino (para el mapa). */
   listWorldMarches(limit: number): Promise<MarchRecord[]>;
   /** Marchas que siguen yendo (o están combatiendo) contra un campamento o una ciudad. */
-  listTargetMarches(kind: 'camp' | 'city', targetId: string): Promise<MarchRecord[]>;
+  listVillages(): Promise<VillageRecord[]>;
+  getVillage(id: string): Promise<VillageRecord | null>;
+  listTargetMarches(kind: 'camp' | 'city' | 'village', targetId: string): Promise<MarchRecord[]>;
   /** Emboscadas en camino contra una marcha que llegan como muy tarde en `until`. */
   listInterceptsOf(marchId: string, until: number): Promise<MarchRecord[]>;
   listRecentBattles(since: number, limit: number): Promise<RecentBattleRecord[]>;

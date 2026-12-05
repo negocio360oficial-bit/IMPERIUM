@@ -7,3 +7,5 @@ export * from './research.js';
 export * from './military.js';
 export * from './war.js';
 export * from './siege.js';
+export * from './tools.js';
+export * from './villages.js';

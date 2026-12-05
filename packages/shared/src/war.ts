@@ -17,8 +17,8 @@ export const PROTECTION_CASTLE_LEVEL = 5;
 /** Recursos que se pueden saquear (los caballos no se roban). */
 export const LOOT_KEYS: ResourceKey[] = ['wood', 'stone', 'food', 'iron', 'gold'];
 
-/** camp = campamento de bandidos, city = ciudad de otro jugador, march = ejército enemigo en camino (emboscada). */
-export type TargetKind = 'camp' | 'city' | 'march';
+/** camp = campamento de bandidos, city = ciudad de otro jugador, march = ejército enemigo en camino (emboscada), village = aldea conquistable. */
+export type TargetKind = 'camp' | 'city' | 'march' | 'village';
 
 export interface Tile {
   x: number;
@@ -146,6 +146,7 @@ export const CAMP_MAX_LEVEL = 10;
 export function campTroops(level: number): TroopCounts {
   const l = Math.max(1, Math.min(CAMP_MAX_LEVEL, level));
   return {
+    ...emptyTroops(),
     spearman: Math.round(12 * Math.pow(l, 1.6)),
     archer: Math.round(6 * Math.pow(l, 1.6)),
     cavalry: l >= 4 ? Math.round(2 * Math.pow(l, 1.5)) : 0,
