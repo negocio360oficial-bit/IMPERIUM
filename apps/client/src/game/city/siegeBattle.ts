@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { totalTroops, type UnitType } from '@imperium/shared';
 import { audio } from '../../audio/audio';
-import { WALK_FRAMES, addFire, ensureFx, figure, figureOrigin, type FigureKind } from '../world/troopArt';
+import { WALK_FRAMES, addFire, ensureFx, figure, hasUnitArt, loadUnits, setFigure, type FigureKind, type Pose } from '../world/troopArt';
 import { figuresFor, mixOf, splitFigures, type PlaceArmy, type PlaceBattle, type PlaceModel } from '../battle/place';
 import type { CityScene } from './CityScene';
 import { BUILDING_PLOTS, RIVER, WALL_MAX } from './layout';
@@ -54,6 +54,10 @@ interface Soldier {
   inside: Pt;
   onWall: boolean;
   dead: boolean;
+  /** Momento de la muerte (para animar la caída). */
+  diedAt: number;
+  /** De espaldas (avanzando hacia arriba en pantalla). */
+  back: boolean;
   phase: number;
   speed: number;
 }
@@ -111,6 +115,7 @@ export class SiegeBattle {
     this.clockOffset = clockOffset;
     this.openedAt = this.now();
     ensureFx(scene);
+    loadUnits(scene);
     this.ensureTextures();
     this.sparks = scene.add.particles(0, 0, 'fx:spark', {
       lifespan: 380,
@@ -300,12 +305,11 @@ export class SiegeBattle {
 
   // ── Figuras ──────────────────────────────────────────────────────────
   private soldier(kind: FigureKind, color: string, side: Side, gx: number, gy: number, post: Pt, onWall = false): Soldier {
-    const [ox, oy] = figureOrigin(kind);
     const img = this.scene.add
       .image(0, 0, figure(this.scene, kind, color, 0))
-      .setOrigin(ox, oy)
       .setScale(kind === 'banner' ? FIG_SCALE * 1.15 : FIG_SCALE)
       .setFlipX(side === 'defense');
+    setFigure(img, kind, color, 0, 'idle', side === 'attack');
     const s: Soldier = {
       img,
       kind,
@@ -320,6 +324,8 @@ export class SiegeBattle {
       inside: post,
       onWall,
       dead: false,
+      diedAt: 0,
+      back: side === 'attack',
       phase: Math.floor(Math.random() * WALK_FRAMES),
       speed: kind === 'cavalry' ? 2.4 : 1.4,
     };
@@ -554,14 +560,19 @@ export class SiegeBattle {
   private kill(s: Soldier) {
     if (s.dead) return;
     s.dead = true;
+    s.diedAt = this.scene.time.now;
     const dir = s.side === 'defense' ? 1 : -1;
-    if (s.onWall) {
+    if (hasUnitArt(this.scene, s.kind)) {
+      // Personaje real: anima su caída (en update); del adarve, además cae al suelo.
+      if (s.onWall) this.scene.tweens.add({ targets: s.img, y: s.img.y + WALL_TOP * 0.9, duration: 520, ease: 'Quad.easeIn' });
+      s.img.setTint(0xb0a090);
+    } else if (s.onWall) {
       // Cae del adarve.
       this.scene.tweens.add({ targets: s.img, angle: 90 * dir, y: s.img.y + WALL_TOP * 0.9, duration: 520, ease: 'Quad.easeIn' });
     } else {
       this.scene.tweens.add({ targets: s.img, angle: 90 * dir, y: s.img.y + 8, duration: 420, ease: 'Quad.easeIn' });
     }
-    s.img.setTint(0x8a7a6a);
+    if (!hasUnitArt(this.scene, s.kind)) s.img.setTint(0x8a7a6a);
     s.img.setDepth(s.img.depth - 0.4);
     this.dust.emitParticleAt(s.img.x, s.img.y, 2);
   }
@@ -824,7 +835,13 @@ export class SiegeBattle {
   }
 
   // ── Bucle ────────────────────────────────────────────────────────────
-  private update(time: number, dt: number) {
+  private lastFrame = 0;
+  private update(time: number, _phaserDt: number) {
+    // Tiempo real entre fotogramas (Phaser recorta su delta a ~17 ms y, en
+    // equipos lentos, los soldados irían a cámara lenta).
+    const real = performance.now();
+    const dt = this.lastFrame ? Math.min(250, real - this.lastFrame) : 16;
+    this.lastFrame = real;
     const now = this.now();
     const step = Math.floor(time / 120);
     const live = this.alive();
@@ -917,7 +934,11 @@ export class SiegeBattle {
     const all = [...this.garrison, ...[...this.groups.values()].flatMap((g) => g.soldiers)];
     let engagedAny = false;
     for (const s of all) {
-      if (s.dead) continue;
+      if (s.dead) {
+        const f = Math.floor((time - s.diedAt) / 110);
+        if (f <= 6) setFigure(s.img, s.kind, s.color, f, 'die', s.back);
+        continue;
+      }
       const [wx, wy] = s.onWall ? [s.tx, s.ty] : this.waypoint(s, s.tx, s.ty);
       const dx = wx - s.gx;
       const dy = wy - s.gy;
@@ -932,7 +953,12 @@ export class SiegeBattle {
         // Hacia arriba en la pantalla (x-y crece) = mirando a la derecha.
         const sx = dx - dy;
         if (Math.abs(sx) > 0.01) s.img.setFlipX(sx < 0);
-      } else if (!s.onWall) s.img.setFlipX(s.side === 'defense');
+        // Hacia arriba en la pantalla (x+y decrece) = de espaldas.
+        if (Math.abs(dx + dy) > 0.01) s.back = dx + dy < 0;
+      } else if (!s.onWall) {
+        s.img.setFlipX(s.side === 'defense');
+        s.back = s.side === 'attack' && winner !== 'defense';
+      }
       this.place(s);
       const melee = s.kind === 'spearman' || s.kind === 'cavalry';
       const atFront = breached ? Math.abs(s.gy - (WALL_MAX - 1.6 - push * 5)) < 1.4 : s.side === 'attack' ? s.gy < WALL_MAX + 1.6 : false;
@@ -941,7 +967,10 @@ export class SiegeBattle {
         engagedAny = true;
         s.img.x += Math.sin(time * 0.012 + s.phase * 1.7) * 6 * (s.side === 'attack' ? -1 : 1);
       }
-      s.img.setTexture(figure(this.scene, s.kind, s.color, moving || engaged ? step + s.phase : s.kind === 'banner' ? step : 0));
+      const shooting = fighting && s.kind === 'archer' && !moving && (s.onWall || s.side === 'attack' || breached);
+      const cheering = !fighting && !moving && winner !== null && (winner === s.side);
+      const pose: Pose = s.kind === 'banner' ? 'walk' : moving ? 'walk' : engaged || shooting ? 'attack' : cheering ? 'cheer' : 'idle';
+      setFigure(s.img, s.kind, s.color, step + s.phase, pose, s.back);
     }
 
     if (fighting) {
@@ -996,16 +1025,16 @@ export class SiegeBattle {
     if (!l || !g) return;
     const img = this.scene.add
       .image(l.x, l.y, figure(this.scene, 'spearman', g.army.color, 0))
-      .setOrigin(...figureOrigin('spearman'))
       .setScale(FIG_SCALE)
       .setDepth(l.depth + 0.05);
+    setFigure(img, 'spearman', g.army.color, 0, 'walk', true);
     const top = l.y - WALL_TOP * 0.95;
     this.scene.tweens.add({
       targets: img,
       y: top,
       duration: 1500,
       ease: 'Sine.easeIn',
-      onUpdate: () => img.setTexture(figure(this.scene, 'spearman', g.army.color, Math.floor(this.scene.time.now / 120))),
+      onUpdate: () => setFigure(img, 'spearman', g.army.color, Math.floor(this.scene.time.now / 120), 'walk', true),
       onComplete: () => {
         this.sparks.emitParticleAt(img.x, img.y - 30, 6);
         audio.play('clash');

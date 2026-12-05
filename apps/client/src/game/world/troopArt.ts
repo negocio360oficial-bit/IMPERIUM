@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import type { UnitType } from '@imperium/shared';
 import { GOLD, tone } from '../art/iso';
+import unitSheets from '../art/units.json';
 
 /**
  * Arte procedural de tropas y efectos, compartido por el mapa del mundo y el
@@ -626,4 +627,94 @@ export function addFire(scene: Phaser.Scene, x: number, y: number, scale: number
   flames.setDepth(depth);
   embers.setDepth(depth + 2);
   return [glow, smoke, flames, embers] as Phaser.GameObjects.GameObject[];
+}
+
+// ── Tropas con personajes reales (KayKit Adventurers, CC0) ───────────────
+// Hojas de sprites renderizadas con tools/sprites/units.mjs: por cada tropa,
+// una hoja base y una máscara con las piezas (capa, manta del caballo) que se
+// tiñen del color del reino. Mientras se cargan, se usan las figuras de arriba.
+
+export type Pose = 'walk' | 'idle' | 'attack' | 'die' | 'cheer';
+type SheetInfo = { w: number; h: number; ax: number; ay: number; cols: number; rows: Record<string, { row: number; frames: number }> };
+const SHEETS = unitSheets as Record<string, SheetInfo>;
+const isUnit = (k: FigureKind): k is UnitType => k in SHEETS;
+
+/** Encola la carga de las hojas de tropas en la escena (una vez por juego). */
+export function loadUnits(scene: Phaser.Scene) {
+  let queued = false;
+  for (const k of Object.keys(SHEETS)) {
+    for (const [key, file] of [
+      [`u:${k}`, k],
+      [`um:${k}`, `${k}-mask`],
+    ]) {
+      if (scene.textures.exists(key!)) continue;
+      scene.load.image(key!, `${import.meta.env.BASE_URL}sprites/units/${file}.webp`);
+      queued = true;
+    }
+  }
+  if (queued && !scene.load.isLoading()) scene.load.start();
+}
+
+/** Hoja teñida con el color del reino (se compone una vez por color). */
+function unitSheet(scene: Phaser.Scene, kind: UnitType, color: string): string | null {
+  const key = `uc:${kind}:${color}`;
+  if (scene.textures.exists(key)) return key;
+  if (!scene.textures.exists(`u:${kind}`) || !scene.textures.exists(`um:${kind}`)) return null;
+  const base = scene.textures.get(`u:${kind}`).getSourceImage() as HTMLImageElement;
+  const mask = scene.textures.get(`um:${kind}`).getSourceImage() as HTMLImageElement;
+  const c = document.createElement('canvas');
+  c.width = base.width;
+  c.height = base.height;
+  const g = c.getContext('2d')!;
+  g.drawImage(base, 0, 0);
+  const t = document.createElement('canvas');
+  t.width = c.width;
+  t.height = c.height;
+  const tg = t.getContext('2d')!;
+  tg.drawImage(mask, 0, 0);
+  tg.globalCompositeOperation = 'multiply';
+  tg.fillStyle = color;
+  tg.fillRect(0, 0, t.width, t.height);
+  tg.globalCompositeOperation = 'destination-in';
+  tg.drawImage(mask, 0, 0);
+  g.drawImage(t, 0, 0);
+  const tex = scene.textures.addCanvas(key, c)!;
+  const m = SHEETS[kind]!;
+  for (const [rk, r] of Object.entries(m.rows)) for (let i = 0; i < r.frames; i++) tex.add(`${rk}:${i}`, 0, i * m.w, r.row * m.h, m.w, m.h);
+  return key;
+}
+
+/** ¿Hay personaje real para esta tropa en esta escena? */
+export function hasUnitArt(scene: Phaser.Scene, kind: FigureKind) {
+  return isUnit(kind) && scene.textures.exists(`u:${kind}`) && scene.textures.exists(`um:${kind}`);
+}
+
+/**
+ * Pone a una imagen el fotograma de su figura: personaje real si ya está
+ * cargado (pose y dirección: `back` = de espaldas, hacia arriba en pantalla),
+ * o la figura dibujada si no. `frame` avanza la animación; en 'die' se queda
+ * en el último fotograma.
+ */
+export function setFigure(img: Phaser.GameObjects.Image, kind: FigureKind, color: string, frame: number, pose: Pose = 'walk', back = false) {
+  const scene = img.scene;
+  if (isUnit(kind)) {
+    const key = unitSheet(scene, kind, color);
+    if (key) {
+      const m = SHEETS[kind]!;
+      const dir = back ? 'b' : 'f';
+      const r = m.rows[`${pose}:${dir}`]!;
+      const n = pose === 'die' ? Math.min(Math.max(0, frame), r.frames - 1) : ((frame % r.frames) + r.frames) % r.frames;
+      img.setTexture(key, `${pose}:${dir}:${n}`);
+      if (img.getData('fig') !== 'unit') {
+        img.setOrigin(m.ax / m.w, m.ay / m.h);
+        img.setData('fig', 'unit');
+      }
+      return;
+    }
+  }
+  img.setTexture(figure(scene, kind, color, pose === 'walk' || pose === 'attack' ? frame : 0));
+  if (img.getData('fig') !== 'draw') {
+    img.setOrigin(...figureOrigin(kind));
+    img.setData('fig', 'draw');
+  }
 }

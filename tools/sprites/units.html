@@ -1,0 +1,266 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>IMPERIUM unit renderer</title></head>
+<body style="margin:0;background:#333">
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type="module">
+/**
+ * Renderiza tropas animadas (KayKit Adventurers, CC0) a hojas de sprites
+ * isométricas con la misma cámara que los edificios (azimut 45°, elevación 30°).
+ *
+ * Por cada fotograma devuelve dos imágenes:
+ *  - base: el personaje con sus texturas y su sombra;
+ *  - mask: solo las piezas que llevan el color del reino (capa, manta del
+ *    caballo), en blanco sombreado; el resto tapa por profundidad. El cliente
+ *    las tiñe con el color de cada jugador.
+ * El caballo de la caballería es un modelo propio, hecho aquí con geometría.
+ */
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+const EL = (30 * Math.PI) / 180;
+const DIR = new THREE.Vector3(Math.cos(EL) * Math.SQRT1_2, Math.sin(EL), Math.cos(EL) * Math.SQRT1_2);
+const SS = 3;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setClearColor(0x000000, 0);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const loader = new GLTFLoader();
+const gltfs = new Map();
+const load = (name) => {
+  if (!gltfs.has(name)) gltfs.set(name, loader.loadAsync(`/chars/${name}.glb`));
+  return gltfs.get(name);
+};
+
+// ── Caballo propio (low poly) ──────────────────────────────────────────
+function horse() {
+  const coat = new THREE.MeshStandardMaterial({ color: '#7a4a2a', roughness: 0.85 });
+  const dark = new THREE.MeshStandardMaterial({ color: '#3a2413', roughness: 0.9 });
+  const hoof = new THREE.MeshStandardMaterial({ color: '#2a2a2a', roughness: 0.9 });
+  const blanket = new THREE.MeshStandardMaterial({ color: '#c0392b', roughness: 0.8 });
+  blanket.userData.team = true;
+  const g = new THREE.Group();
+  const box = (w, h, d, m, r = 0.08) => new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 3, r), m);
+  // Cuerpo a lo largo de +Z (hacia delante).
+  const body = box(0.62, 0.6, 1.5, coat, 0.2);
+  body.position.set(0, 1.05, 0);
+  g.add(body);
+  const cloth = box(0.68, 0.34, 0.8, blanket, 0.06);
+  cloth.position.set(0, 1.22, -0.05);
+  g.add(cloth);
+  const neck = box(0.34, 0.75, 0.42, coat, 0.12);
+  neck.position.set(0, 1.5, 0.68);
+  neck.rotation.x = 0.55;
+  g.add(neck);
+  const head = box(0.3, 0.32, 0.66, coat, 0.1);
+  head.position.set(0, 1.83, 0.98);
+  head.rotation.x = 0.35;
+  g.add(head);
+  const mane = box(0.12, 0.6, 0.3, dark, 0.05);
+  mane.position.set(0, 1.68, 0.56);
+  mane.rotation.x = 0.55;
+  g.add(mane);
+  for (const s of [-1, 1]) {
+    const ear = box(0.07, 0.16, 0.07, dark, 0.02);
+    ear.position.set(0.09 * s, 2.02, 0.78);
+    g.add(ear);
+  }
+  const tail = box(0.14, 0.62, 0.14, dark, 0.05);
+  tail.position.set(0, 1.0, -0.82);
+  tail.rotation.x = -0.45;
+  g.add(tail);
+  const legs = [];
+  for (const [x, z, ph] of [[-0.2, 0.55, 0], [0.2, 0.55, 0.5], [-0.2, -0.55, 0.25], [0.2, -0.55, 0.75]]) {
+    const hip = new THREE.Group();
+    hip.position.set(x, 0.95, z);
+    const upper = box(0.17, 0.52, 0.2, coat, 0.05);
+    upper.position.y = -0.26;
+    hip.add(upper);
+    const knee = new THREE.Group();
+    knee.position.y = -0.5;
+    const lower = box(0.13, 0.42, 0.14, coat, 0.04);
+    lower.position.y = -0.2;
+    const h = box(0.15, 0.06, 0.17, hoof, 0.02);
+    h.position.y = -0.42;
+    knee.add(lower, h);
+    hip.add(knee);
+    g.add(hip);
+    legs.push({ hip, knee, ph, front: z > 0 });
+  }
+  g.traverse((o) => o.isMesh && (o.castShadow = true));
+  return {
+    group: g,
+    body: [body, cloth, neck, head, mane, tail],
+    pose(t, mode) {
+      // t en [0,1): ciclo de galope; parado = patas rectas.
+      for (const l of legs) {
+        if (mode === 'still') {
+          l.hip.rotation.x = 0;
+          l.knee.rotation.x = 0;
+          continue;
+        }
+        const a = (t + l.ph) * Math.PI * 2;
+        l.hip.rotation.x = Math.sin(a) * 0.55;
+        l.knee.rotation.x = (l.front ? -1 : 1) * Math.max(0, Math.cos(a)) * 0.9;
+      }
+      const bob = mode === 'still' ? 0 : Math.abs(Math.sin(t * Math.PI * 2)) * 0.06;
+      g.position.y = bob;
+      if (mode === 'rear') g.rotation.x = -Math.sin(t * Math.PI) * 0.35;
+      else g.rotation.x = 0;
+    },
+  };
+}
+
+/**
+ * job = { name, model, show: string[], team: string[], horse?: bool, scale, cell:{w,h,ax,ay},
+ *         anims: [{ key, clip, frames, loop, horseMode }], dirs: [{key, rot}] }
+ * Devuelve las hojas (base y máscara) con una fila por anim×dir.
+ */
+window.renderUnit = async (job) => {
+  const gltf = await load(job.model);
+  const scene = new THREE.Scene();
+  const root = new THREE.Group();
+  scene.add(root);
+  const char = gltf.scene;
+  char.traverse((o) => {
+    if (o.isMesh || o.isSkinnedMesh) {
+      o.castShadow = true;
+      o.frustumCulled = false;
+      const keep = !job.hideAll?.length || true;
+      const weapon = job.weapons.some((w) => o.name === w);
+      const body = job.body.some((b) => o.name.startsWith(b));
+      o.visible = weapon || body;
+      o.userData.team = job.team.some((t) => o.name.startsWith(t));
+    }
+  });
+  const rider = new THREE.Group();
+  rider.add(char);
+  root.add(rider);
+  let mount = null;
+  if (job.horse) {
+    mount = horse();
+    mount.group.scale.setScalar(job.horseScale ?? 1);
+    root.add(mount.group);
+    rider.position.set(0, job.riderY, job.riderZ ?? 0);
+  }
+  rider.scale.setScalar(job.charScale ?? 1);
+
+  // Luces y suelo con sombra (mismo sol que los edificios).
+  scene.add(new THREE.HemisphereLight('#fffaf0', '#6b7f4a', 1.6));
+  const sun = new THREE.DirectionalLight('#fff1d6', 2.4);
+  sun.position.copy(new THREE.Vector3(-0.55, 1.25, 0.25).normalize().multiplyScalar(12));
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 0.1, far: 40 });
+  sun.shadow.bias = -0.0005;
+  sun.shadow.normalBias = 0.02;
+  scene.add(sun);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), new THREE.ShadowMaterial({ opacity: 0.28, color: '#1d2410' }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  const mixer = new THREE.AnimationMixer(char);
+  const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, -100, 100);
+  cam.position.copy(DIR);
+  cam.lookAt(0, 0, 0);
+  cam.updateMatrixWorld(true);
+  // Encuadre fijo: el ancla (pies) cae en (ax, ay) de cada celda.
+  const { w: CW, h: CH, ax, ay } = job.cell;
+  const ppu = job.ppu;
+  cam.left = -ax / ppu;
+  cam.right = (CW - ax) / ppu;
+  cam.top = ay / ppu;
+  cam.bottom = -(CH - ay) / ppu;
+  cam.updateProjectionMatrix();
+  renderer.setSize(CW * SS, CH * SS, false);
+
+  const rows = job.anims.length * job.dirs.length;
+  const cols = Math.max(...job.anims.map((a) => a.frames));
+  const sheet = document.createElement('canvas');
+  sheet.width = cols * CW;
+  sheet.height = rows * CH;
+  const mask = document.createElement('canvas');
+  mask.width = sheet.width;
+  mask.height = sheet.height;
+  const sg = sheet.getContext('2d');
+  const mg = mask.getContext('2d');
+  for (const c of [sg, mg]) {
+    c.imageSmoothingEnabled = true;
+    c.imageSmoothingQuality = 'high';
+  }
+
+  const teamMat = new THREE.MeshLambertMaterial({ color: '#ffffff' });
+  const hideMat = new THREE.MeshBasicMaterial({ colorWrite: false });
+  const meshes = [];
+  root.traverse((o) => o.isMesh && meshes.push(o));
+  const originals = new Map(meshes.map((m) => [m, m.material]));
+  const skinnedTeam = new Map();
+
+  const layout = [];
+  let row = 0;
+  for (const a of job.anims) {
+    let clip = gltf.animations.find((c) => c.name === a.clip);
+    if (!clip) throw new Error(`clip ${a.clip} no existe en ${job.model}`);
+    if (a.upper) {
+      // Mezcla: piernas de `clip` (p. ej. sentado a caballo) y tronco/brazos de `upper`.
+      const up = gltf.animations.find((c) => c.name === a.upper);
+      const isUpper = (t) => /^(hand|wrist|lowerarm|upperarm|head|chest|spine|elbowIK|handIK)/.test(t.name);
+      clip = new THREE.AnimationClip(`${a.clip}+${a.upper}`, up.duration, [...clip.tracks.filter((t) => !isUpper(t)), ...up.tracks.filter(isUpper)]);
+    }
+    mixer.stopAllAction();
+    const action = mixer.clipAction(clip);
+    action.reset().play();
+    action.setLoop(a.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+    action.clampWhenFinished = true;
+    for (const d of job.dirs) {
+      root.rotation.y = (d.rot * Math.PI) / 180;
+      for (let i = 0; i < a.frames; i++) {
+        const p = a.loop ? i / a.frames : a.frames === 1 ? (a.at ?? 0) : i / (a.frames - 1);
+        const t = Math.min(clip.duration - 1e-3, (a.from ?? 0) * clip.duration + p * ((a.to ?? 1) - (a.from ?? 0)) * clip.duration);
+        mixer.setTime(t);
+        if (mount) {
+          mount.pose(a.horseMode === 'still' ? 0 : p, a.horseMode ?? 'gallop');
+          // Al morir, el jinete cae del caballo al suelo, por detrás.
+          const k = a.riderDrop ? Math.min(1, p * 1.6) : 0;
+          rider.position.set(0, job.riderY * (1 - k), (job.riderZ ?? 0) - k * 1.1);
+        }
+        if (a.lean) root.rotation.z = 0;
+        scene.updateMatrixWorld(true);
+        // Base.
+        ground.visible = true;
+        for (const m of meshes) m.material = originals.get(m);
+        renderer.render(scene, cam);
+        sg.drawImage(renderer.domElement, i * CW, row * CH, CW, CH);
+        // Máscara de color.
+        ground.visible = false;
+        for (const m of meshes) {
+          const team = m.userData.team || m.material?.userData?.team;
+          m.material = team ? teamMat : hideMat;
+        }
+        renderer.render(scene, cam);
+        mg.drawImage(renderer.domElement, i * CW, row * CH, CW, CH);
+      }
+      layout.push({ anim: a.key, dir: d.key, row, frames: a.frames });
+      row++;
+    }
+  }
+  for (const m of meshes) m.material = originals.get(m);
+  return { base: sheet.toDataURL('image/webp', 0.92), mask: mask.toDataURL('image/webp', 0.92), cols, rows, layout };
+};
+
+/** Mide la caja del personaje en reposo (para elegir celda y escala). */
+window.measure = async (model) => {
+  const g = await load(model);
+  const box = new THREE.Box3().setFromObject(g.scene);
+  return { min: box.min.toArray(), max: box.max.toArray() };
+};
+window.ready = true;
+</script>
+</body>
+</html>
