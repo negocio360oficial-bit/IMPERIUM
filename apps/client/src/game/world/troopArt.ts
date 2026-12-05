@@ -402,20 +402,53 @@ function banner(g: CanvasRenderingContext2D, color: string, frame: number) {
 // Barco sencillo (mientras carga el sprite real).
 const BOAT_W = 48;
 const BOAT_H = 34;
-function boat(g: CanvasRenderingContext2D, color: string, frame: number) {
+function boat(g: CanvasRenderingContext2D, color: string, frame: number, war = false) {
   const y = 22 + Math.sin((frame / WALK_FRAMES) * Math.PI * 2);
-  g.fillStyle = '#6b4526';
+  // Casco con proa y popa curvas, en dos tonos de madera.
+  g.fillStyle = '#5a3a20';
   g.beginPath();
-  g.moveTo(4, y);
-  g.lineTo(44, y);
-  g.lineTo(38, y + 8);
-  g.lineTo(10, y + 8);
+  g.moveTo(1, y - 4);
+  g.quadraticCurveTo(6, y + 9, 14, y + 9);
+  g.lineTo(36, y + 9);
+  g.quadraticCurveTo(44, y + 9, 47, y - 5);
   g.closePath();
   g.fill();
+  g.fillStyle = '#8a5a32';
+  g.fillRect(5, y - 1, 38, 3);
+  if (war) {
+    // Escudos en la borda y remos.
+    g.strokeStyle = '#3d2716';
+    g.lineWidth = 1;
+    for (let i = 0; i < 4; i++) {
+      g.beginPath();
+      g.moveTo(11 + i * 8, y + 4);
+      g.lineTo(8 + i * 8 + Math.sin(frame + i) * 2, y + 12);
+      g.stroke();
+    }
+    for (let i = 0; i < 5; i++) {
+      g.fillStyle = i % 2 ? '#d8c08a' : color;
+      g.beginPath();
+      g.arc(9 + i * 7.5, y, 2.6, 0, Math.PI * 2);
+      g.fill();
+    }
+  } else {
+    g.fillStyle = '#a0763e';
+    g.fillRect(9, y - 6, 7, 5);
+    g.fillRect(32, y - 6, 7, 5);
+  }
+  // Mástil y vela del color del dueño, con una franja.
   g.fillStyle = '#3d2716';
-  g.fillRect(23, y - 20, 2, 20);
+  g.fillRect(23, y - 21, 2, 21);
   g.fillStyle = color;
-  g.fillRect(14, y - 18, 20, 13);
+  g.beginPath();
+  g.moveTo(13, y - 19);
+  g.quadraticCurveTo(24, y - 15, 35, y - 19);
+  g.lineTo(35, y - 6);
+  g.quadraticCurveTo(24, y - 3, 13, y - 6);
+  g.closePath();
+  g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.35)';
+  g.fillRect(13, y - 14, 22, 3);
 }
 
 // ── API ─────────────────────────────────────────────────────────────────
@@ -443,7 +476,7 @@ const DRAW: Record<FigureKind, (g: CanvasRenderingContext2D, color: string, fram
   swordsman: spearman,
   catapult: cart,
   transport: boat,
-  warship: boat,
+  warship: (g, c, f) => boat(g, c, f, true),
   cart,
   banner,
 };

@@ -32,6 +32,8 @@ const RESOLVE_MS = 5200;
 const FRONT_A = 560;
 const FRONT_D = 700;
 const GROUND_Y = 470;
+/** En las islas, el mar llega hasta aquí (x): los barcos se quedan en el agua. */
+const SHORE_X = 470;
 
 interface Soldier {
   img: Phaser.GameObjects.Image;
@@ -97,6 +99,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   create() {
+    if (import.meta.env.DEV) (globalThis as unknown as { __battle: unknown }).__battle = this;
     ensureFx(this);
     loadUnits(this);
     this.openedAt = this.now();
@@ -164,7 +167,8 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private paintGround() {
-    const key = `bt:ground:${this.model.kind}`;
+    const isle = !!this.model.island;
+    const key = `bt:ground:${this.model.kind}${isle ? ':isle' : ''}`;
     if (!this.textures.exists(key)) {
       const c = document.createElement('canvas');
       c.width = VIEW_W;
@@ -201,6 +205,39 @@ export class BattleScene extends Phaser.Scene {
         g.fillStyle = 'rgba(110,84,52,0.35)';
         g.fillRect(r() * VIEW_W, GROUND_Y - 40 + r() * 110, 2, 2);
       }
+      if (isle) {
+        // Mar a la izquierda, playa y espuma: el desembarco.
+        const sea = g.createLinearGradient(0, 0, SHORE_X, 0);
+        sea.addColorStop(0, '#1d4f73');
+        sea.addColorStop(1, '#2f7a97');
+        const shore = (dx: number) => {
+          g.beginPath();
+          g.moveTo(-10, -10);
+          for (let y = -10; y <= VIEW_H + 10; y += 20) g.lineTo(SHORE_X + dx + Math.sin(y * 0.021) * 26 + Math.sin(y * 0.057) * 10, y);
+          g.lineTo(-10, VIEW_H + 10);
+          g.closePath();
+        };
+        g.fillStyle = '#d8c48e';
+        shore(46);
+        g.fill();
+        g.fillStyle = sea;
+        shore(0);
+        g.fill();
+        g.strokeStyle = 'rgba(235,248,245,0.7)';
+        g.lineWidth = 4;
+        shore(0);
+        g.stroke();
+        g.strokeStyle = 'rgba(220,240,240,0.28)';
+        g.lineWidth = 2;
+        for (let i = 0; i < 160; i++) {
+          const x = r() * (SHORE_X - 40);
+          const y = r() * VIEW_H;
+          g.beginPath();
+          g.moveTo(x - 8, y);
+          g.quadraticCurveTo(x, y - 3, x + 8, y);
+          g.stroke();
+        }
+      }
       const v = g.createRadialGradient(VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.4, VIEW_W / 2, VIEW_H / 2, VIEW_W * 0.75);
       v.addColorStop(0, 'rgba(0,0,0,0)');
       v.addColorStop(1, 'rgba(0,0,0,0.45)');
@@ -216,6 +253,7 @@ export class BattleScene extends Phaser.Scene {
       const x = r() * VIEW_W;
       const y = top ? 40 + r() * 170 : 640 + r() * 110;
       if (!top && x > 700 && this.model.kind !== 'field') continue;
+      if (this.model.island && x < SHORE_X + 80) continue;
       if (top && x > 760 && x < 1240 && this.model.kind !== 'field') continue;
       const name = r() < 0.3 ? `grove_${Math.floor(r() * 4)}` : `tree_${Math.floor(r() * 2)}`;
       const info = SPRITES[name];
@@ -287,7 +325,11 @@ export class BattleScene extends Phaser.Scene {
     const burning = (m.burningUntil ?? 0) > now || (m.kind === 'camp' && m.looted);
     if (burning && this.fortFire.length === 0 && this.fort) this.igniteFort();
     // Ejércitos que llegan.
-    for (const a of m.attackers) if (!this.groups.has(a.id)) this.createGroup(a, false);
+    for (const a of m.attackers) {
+      const g = this.groups.get(a.id);
+      if (!g) this.createGroup(a, false);
+      else if (!g.battle) g.army = { ...g.army, departAt: a.departAt, arriveAt: a.arriveAt }; // aceleraciones
+    }
     // Combates: enlaza cada resultado con su ejército (o muestra las secuelas).
     for (const sa of m.siege?.armies ?? []) {
       if (sa.side === 'attack' && !this.groups.has(sa.marchId)) {
@@ -461,11 +503,18 @@ export class BattleScene extends Phaser.Scene {
           continue;
         }
         const lunge = inFight && s.melee ? 26 + Math.sin(time * 0.012 + s.phase * 1.7) * 14 : 0;
-        s.img.setPosition(s.hx - shift + lunge, s.hy);
+        const ship = s.kind === 'transport' || s.kind === 'warship';
+        if (ship && this.model.island) {
+          // Los barcos fondean junto a la playa y se mecen con las olas.
+          const i = s.phase % 4;
+          s.img.setDepth(Math.max(-50, s.hy - 400));
+          s.img.setPosition(Math.min(s.hx - shift, SHORE_X - 120 - (i % 2) * 150), s.hy - 150 + i * 70 + Math.sin(time * 0.003 + s.phase) * 3);
+        } else s.img.setPosition(s.hx - shift + lunge, s.hy);
         s.img.setVisible(prog > 0);
         const won = g.done && g.battle?.attackerWon;
         const pose: Pose = s.kind === 'banner' || !arrived ? 'walk' : inFight ? 'attack' : won ? 'cheer' : 'idle';
         this.pose(s, pose, pose === 'idle' ? 0 : step + s.phase);
+        if (ship && this.model.island) s.img.setScale(1.6);
         if (won && !hasUnitArt(this, s.kind)) s.img.y = s.hy - Math.abs(Math.sin(time * 0.008 + s.phase)) * 6;
       }
       if (resolving && g.resolveStart! > 0 && !g.done) {

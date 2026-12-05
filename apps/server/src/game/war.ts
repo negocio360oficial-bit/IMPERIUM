@@ -862,7 +862,7 @@ export async function buildMap(repo: GameRepository, playerId: string, now: numb
     .filter((m) => m.state === 'outbound' || m.state === 'returning')
     .map((m) => {
       const total = totalTroops(m.troops);
-      const mix = Object.fromEntries(UNITS_ORDER.map((u) => [u, total > 0 ? Math.round((m.troops[u] / total) * 10) / 10 : 0])) as WorldMarchDTO['mix'];
+      const mix = Object.fromEntries(UNITS_ORDER.map((u) => [u, total > 0 && m.troops[u] > 0 ? Math.max(0.1, Math.round((m.troops[u] / total) * 10) / 10) : 0])) as WorldMarchDTO['mix'];
       const own = m.playerId === playerId;
       return {
         id: m.id,
@@ -959,7 +959,7 @@ export async function buildMap(repo: GameRepository, playerId: string, now: numb
           isOwn: own,
           side: m.mission === 'attack' ? ('attack' as const) : ('defense' as const),
           size: own ? total : approx(total),
-          mix: Object.fromEntries(UNITS_ORDER.map((u) => [u, total > 0 ? Math.round((m.troops[u] / total) * 10) / 10 : 0])) as Record<UnitType, number>,
+          mix: Object.fromEntries(UNITS_ORDER.map((u) => [u, total > 0 && m.troops[u] > 0 ? Math.max(0.1, Math.round((m.troops[u] / total) * 10) / 10) : 0])) as Record<UnitType, number>,
           alive: r2(r.alive[m.id] ?? 0),
           joinedRound: r.joined[m.id]!,
         };

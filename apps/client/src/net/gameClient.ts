@@ -133,3 +133,6 @@ class GameClient {
 
 export const gameClient = new GameClient();
 export type { Result };
+
+// Solo en desarrollo: acceso para las pruebas automáticas (nunca en producción).
+if (import.meta.env.DEV) (globalThis as unknown as { __gc: typeof gameClient }).__gc = gameClient;
