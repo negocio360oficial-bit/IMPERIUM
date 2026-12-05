@@ -11,6 +11,7 @@ import {
   type ServerMessage,
   type TechId,
   type UnitType,
+  type ToolType,
 } from '@imperium/shared';
 import type { Config } from '../config.js';
 import { logger } from '../logger.js';
@@ -24,7 +25,7 @@ import {
   type PlayerRecord,
   type WarEffects,
 } from '../persistence/repository.js';
-import { buildMap, listReports, processWar, settleWorld, speedupMarch, startMarch, warView, type MarchTarget } from './war.js';
+import { buildMap, collectVillages, listReports, processWar, settleWorld, speedupMarch, startMarch, warView, type MarchTarget } from './war.js';
 import {
   GameError,
   claimQuest,
@@ -33,6 +34,7 @@ import {
   createPlayer,
   startResearch,
   startTraining,
+  startCraft,
   startUpgrade,
   toCityDTO,
   toPlayerDTO,
@@ -227,9 +229,25 @@ export class GameService {
     });
   }
 
-  march(userId: string, reqId: string, target: MarchTarget, troops: TroopCounts, mission: MarchMission = 'attack') {
+  craft(userId: string, reqId: string, tool: ToolType, count: number) {
     return this.run(userId, reqId, async (s, now) => {
-      const r = await startMarch(this.repo, s.city, s.player, target, troops, reqId, now, { gameSpeed: this.config.gameSpeed }, mission);
+      const r = startCraft(s.city, tool, count, reqId, now, { gameSpeed: this.config.gameSpeed });
+      await this.commit(s, r.city, r.ledger);
+      return undefined;
+    });
+  }
+
+  collectVillages(userId: string, reqId: string) {
+    return this.run(userId, reqId, async (s, now) => {
+      const r = await collectVillages(this.repo, s.city, reqId, now, { gameSpeed: this.config.gameSpeed });
+      await this.commit(s, r.city, r.ledger, 0, { effects: r.effects });
+      return r.gained;
+    });
+  }
+
+  march(userId: string, reqId: string, target: MarchTarget, troops: TroopCounts, mission: MarchMission = 'attack', tools: unknown = null) {
+    return this.run(userId, reqId, async (s, now) => {
+      const r = await startMarch(this.repo, s.city, s.player, target, troops, reqId, now, { gameSpeed: this.config.gameSpeed }, mission, tools);
       await this.commit(s, r.city, r.ledger, 0, { effects: { marchInsert: r.march } });
       await this.refreshWar(s);
       // El defensor (si está conectado) ve el ataque entrante.
@@ -366,6 +384,7 @@ export class GameService {
         }) ||
         (s.city.researchJob !== null && s.city.researchJob.endsAt <= now) ||
         s.city.training.some((b) => b.endsAt <= now) ||
+        s.city.crafting.some((j) => j.endsAt <= now) ||
         s.war.marches.some((m) => (m.state === 'outbound' ? m.arriveAt : m.returnAt) <= now) ||
         s.war.incoming.some((m) => m.arriveAt <= now);
       if (due) {

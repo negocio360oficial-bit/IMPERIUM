@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { emptyTroops } from '@imperium/shared';
 import { MemoryRepository } from '../persistence/memoryRepository.js';
 import { BOT_KINGDOMS, seasonEvents } from '../world/worldData.js';
 import { AccountExistsError, handleGameRequest, type EdgeDeps } from './handler.js';
@@ -244,7 +245,7 @@ test('marcha a un campamento: idempotente, batalla, informe, botín y regreso', 
   const cav = boot.body.city.troops.cavalry;
 
   const reqId = randomUUID();
-  const send = { action: 'march', reqId, targetKind: 'camp', targetId: camp.id, troops: { spearman: 0, archer: 0, cavalry: 200 } };
+  const send = { action: 'march', reqId, targetKind: 'camp', targetId: camp.id, troops: { ...emptyTroops(), spearman: 0, archer: 0, cavalry: 200 } };
   const a = await call(t, send);
   assert.equal(a.status, 200, JSON.stringify(a.body));
   const b = await call(t, send);
@@ -299,12 +300,12 @@ test('marchas: valida tropas, huecos y protección de principiante', async () =>
   const camp = boot.body.map.camps[0];
   const go = (troops: any, target: any = { targetKind: 'camp', targetId: camp.id }) =>
     call(t, { action: 'march', reqId: randomUUID(), ...target, troops });
-  assert.equal((await go({ spearman: 0, archer: 0, cavalry: 0 })).body.code, 'NO_TROOPS');
+  assert.equal((await go({ ...emptyTroops(), spearman: 0, archer: 0, cavalry: 0 })).body.code, 'NO_TROOPS');
   assert.equal((await go({ spearman: 0, archer: 0, cavalry: 99_999 })).body.code, 'NOT_ENOUGH_TROOPS');
-  assert.equal((await go({ spearman: 10, archer: 0, cavalry: 0 })).status, 200);
-  assert.equal((await go({ spearman: 10, archer: 0, cavalry: 0 })).status, 200);
-  assert.equal((await go({ spearman: 10, archer: 0, cavalry: 0 })).body.code, 'MARCH_SLOTS');
-  assert.equal((await go({ spearman: 1, archer: 0, cavalry: 0 }, { targetKind: 'city', targetId: t.slice(5) })).body.code, 'SELF');
+  assert.equal((await go({ ...emptyTroops(), spearman: 10, archer: 0, cavalry: 0 })).status, 200);
+  assert.equal((await go({ ...emptyTroops(), spearman: 10, archer: 0, cavalry: 0 })).status, 200);
+  assert.equal((await go({ ...emptyTroops(), spearman: 10, archer: 0, cavalry: 0 })).body.code, 'MARCH_SLOTS');
+  assert.equal((await go({ ...emptyTroops(), spearman: 1, archer: 0, cavalry: 0 }, { targetKind: 'city', targetId: t.slice(5) })).body.code, 'SELF');
 });
 
 test('ataque a otra ciudad: el defensor ve el ataque, pierde tropas y recursos una sola vez', async () => {
@@ -316,14 +317,14 @@ test('ataque a otra ciudad: el defensor ve el ataque, pierde tropas y recursos u
   // El defensor se queda con pocas tropas en casa.
   const defId = def.slice(5);
   const city = (await repo.getCityByPlayer(defId))!;
-  await repo.commitCity({ city: { ...city, troops: { spearman: 50, archer: 0, cavalry: 0 } }, expectedVersion: city.version, ledger: [], xpDelta: 0 });
+  await repo.commitCity({ city: { ...city, troops: { ...emptyTroops(), spearman: 50, archer: 0, cavalry: 0 } }, expectedVersion: city.version, ledger: [], xpDelta: 0 });
 
   const a = await call(att, {
     action: 'march',
     reqId: randomUUID(),
     targetKind: 'city',
     targetId: defId,
-    troops: { spearman: 800, archer: 500, cavalry: 200 },
+    troops: { ...emptyTroops(), spearman: 800, archer: 500, cavalry: 200 },
   });
   assert.equal(a.status, 200, JSON.stringify(a.body));
   const m = a.body.city.marches[0];
@@ -362,7 +363,7 @@ test('protección de principiante: no se puede atacar a un castillo bajo', async
   const b = structuredClone(c.buildings);
   b.castle.level = 3;
   await repo.commitCity({ city: { ...c, buildings: b }, expectedVersion: c.version, ledger: [], xpDelta: 0 });
-  const r = await call(att, { action: 'march', reqId: randomUUID(), targetKind: 'city', targetId: newbie, troops: { spearman: 10, archer: 0, cavalry: 0 } });
+  const r = await call(att, { action: 'march', reqId: randomUUID(), targetKind: 'city', targetId: newbie, troops: { ...emptyTroops(), spearman: 10, archer: 0, cavalry: 0 } });
   assert.equal(r.body.code, 'PROTECTED');
   const map = await call(att, { action: 'map' });
   assert.equal(map.body.map.cities.find((x: any) => x.playerId === newbie).protected, true);
@@ -388,10 +389,10 @@ test('emboscada: alcanza a un ejército que vuelve con botín, lo destruye y se 
   const camp = best.c;
   // El emboscador va a caballo (el doble de rápido) para que la persecución sea posible.
   const cb = (await repo.getCityByPlayer(B.slice(5)))!;
-  await repo.commitCity({ city: { ...cb, troops: { spearman: 0, archer: 0, cavalry: 3000 } }, expectedVersion: cb.version, ledger: [], xpDelta: 0 });
+  await repo.commitCity({ city: { ...cb, troops: { ...emptyTroops(), spearman: 0, archer: 0, cavalry: 3000 } }, expectedVersion: cb.version, ledger: [], xpDelta: 0 });
   assert.ok(d(cityA, camp) > d(cityB, camp) + 1, 'escenario válido');
 
-  const army = { spearman: 800, archer: 500, cavalry: 0 };
+  const army = { ...emptyTroops(), spearman: 800, archer: 500, cavalry: 0 };
   const go = await call(A, { action: 'march', reqId: randomUUID(), targetKind: 'camp', targetId: camp.id, troops: army });
   assert.equal(go.status, 200, JSON.stringify(go.body));
   const m = go.body.city.marches[0];
@@ -411,8 +412,8 @@ test('emboscada: alcanza a un ejército que vuelve con botín, lo destruye y se 
   const mapB = await call(B, { action: 'map' });
   const seen = mapB.body.map.marches.find((x: any) => x.id === m.id);
   assert.ok(seen && seen.carrying && !seen.isOwn, 'el ejército cargado se ve en el mapa');
-  assert.equal((await call(A, { action: 'march', reqId: randomUUID(), targetKind: 'march', targetId: m.id, troops: { spearman: 0, archer: 0, cavalry: 1 } })).body.code, 'SELF');
-  const amb = await call(B, { action: 'march', reqId: randomUUID(), targetKind: 'march', targetId: m.id, troops: { spearman: 0, archer: 0, cavalry: 3000 } });
+  assert.equal((await call(A, { action: 'march', reqId: randomUUID(), targetKind: 'march', targetId: m.id, troops: { ...emptyTroops(), spearman: 0, archer: 0, cavalry: 1 } })).body.code, 'SELF');
+  const amb = await call(B, { action: 'march', reqId: randomUUID(), targetKind: 'march', targetId: m.id, troops: { ...emptyTroops(), spearman: 0, archer: 0, cavalry: 3000 } });
   assert.equal(amb.status, 200, JSON.stringify(amb.body.code + ' ' + amb.body.message));
   const im = amb.body.city.marches[0];
   assert.equal(im.targetKind, 'march');
@@ -451,10 +452,10 @@ test('emboscada: no se puede si ya no llegas a tiempo', async () => {
   const B = `user:${randomUUID()}`;
   const a0 = await call(A, { action: 'bootstrap' });
   await call(B, { action: 'bootstrap' });
-  const go = await call(A, { action: 'march', reqId: randomUUID(), targetKind: 'camp', targetId: a0.body.map.camps[0].id, troops: { spearman: 0, archer: 0, cavalry: 50 } });
+  const go = await call(A, { action: 'march', reqId: randomUUID(), targetKind: 'camp', targetId: a0.body.map.camps[0].id, troops: { ...emptyTroops(), spearman: 0, archer: 0, cavalry: 50 } });
   const m = go.body.city.marches[0];
   advance(m.arriveAt - advance(0) - 2000);
-  const r = await call(B, { action: 'march', reqId: randomUUID(), targetKind: 'march', targetId: m.id, troops: { spearman: 0, archer: 0, cavalry: 50 } });
+  const r = await call(B, { action: 'march', reqId: randomUUID(), targetKind: 'march', targetId: m.id, troops: { ...emptyTroops(), spearman: 0, archer: 0, cavalry: 50 } });
   assert.equal(r.body.code, 'TOO_LATE');
   assert.equal(r.body.city.marches.length, 0, 'no salen tropas');
 });
@@ -468,14 +469,14 @@ test('batalla con varios ejércitos: se unen atacantes y refuerzos, un informe p
   for (const t of ids) await call(t, { action: 'bootstrap' });
   const dId = D.slice(5);
   const city = (await repo.getCityByPlayer(dId))!;
-  await repo.commitCity({ city: { ...city, troops: { spearman: 300, archer: 100, cavalry: 0 } }, expectedVersion: city.version, ledger: [], xpDelta: 0 });
+  await repo.commitCity({ city: { ...city, troops: { ...emptyTroops(), spearman: 300, archer: 100, cavalry: 0 } }, expectedVersion: city.version, ledger: [], xpDelta: 0 });
   const camp0 = (await repo.listCamps())[0]!.id;
 
   // C refuerza a D (llegada inmediata con acelerador) y espera allí.
-  const sup = await call(C, { action: 'march', reqId: randomUUID(), mission: 'support', targetKind: 'city', targetId: dId, troops: { spearman: 400, archer: 0, cavalry: 0 } });
+  const sup = await call(C, { action: 'march', reqId: randomUUID(), mission: 'support', targetKind: 'city', targetId: dId, troops: { ...emptyTroops(), spearman: 400, archer: 0, cavalry: 0 } });
   assert.equal(sup.status, 200, JSON.stringify(sup.body));
   assert.equal(sup.body.city.marches[0].mission, 'support');
-  assert.equal((await call(C, { action: 'march', reqId: randomUUID(), mission: 'support', targetKind: 'camp', targetId: camp0, troops: { spearman: 1, archer: 0, cavalry: 0 } })).body.code, 'BAD_MISSION');
+  assert.equal((await call(C, { action: 'march', reqId: randomUUID(), mission: 'support', targetKind: 'camp', targetId: camp0, troops: { ...emptyTroops(), spearman: 1, archer: 0, cavalry: 0 } })).body.code, 'BAD_MISSION');
   const g0 = sup.body.player.gems;
   const sp = await fast(call, C, sup.body.city.marches[0].id);
   assert.equal(sp.status, 200, JSON.stringify(sp.body));
@@ -483,7 +484,7 @@ test('batalla con varios ejércitos: se unen atacantes y refuerzos, un informe p
   assert.ok(sp.body.city.marches[0].arriveAt <= advance(0), 'llega ya');
 
   // A ataca y llega ya: empieza la batalla.
-  const a = await call(A, { action: 'march', reqId: randomUUID(), targetKind: 'city', targetId: dId, troops: { spearman: 0, archer: 300, cavalry: 100 } });
+  const a = await call(A, { action: 'march', reqId: randomUUID(), targetKind: 'city', targetId: dId, troops: { ...emptyTroops(), spearman: 0, archer: 300, cavalry: 100 } });
   await fast(call, A, a.body.city.marches[0].id);
   advance(2 * 30_000 + 1000);
   const siege = (await call(B, { action: 'map' })).body.map.sieges.find((x: any) => x.targetId === dId);
@@ -491,13 +492,13 @@ test('batalla con varios ejércitos: se unen atacantes y refuerzos, un informe p
   assert.equal(siege.rounds.length, 2);
   assert.equal(siege.armies.filter((x: any) => x.side === 'defense').length, 1, 'el refuerzo combate del lado del defensor');
   // D no puede sacar tropas mientras le asedian.
-  assert.equal((await call(D, { action: 'march', reqId: randomUUID(), targetKind: 'camp', targetId: camp0, troops: { spearman: 1, archer: 0, cavalry: 0 } })).body.code, 'UNDER_SIEGE');
+  assert.equal((await call(D, { action: 'march', reqId: randomUUID(), targetKind: 'camp', targetId: camp0, troops: { ...emptyTroops(), spearman: 1, archer: 0, cavalry: 0 } })).body.code, 'UNDER_SIEGE');
   assert.equal((await fast(call, A, a.body.city.marches[0].id)).body.code, 'ALREADY_THERE');
   const incoming = (await call(D, { action: 'sync' })).body.city.incoming;
   assert.ok(incoming.some((x: any) => x.mission === 'support'), 'D ve el refuerzo como tal');
 
   // B se suma a mitad de batalla.
-  const b = await call(B, { action: 'march', reqId: randomUUID(), targetKind: 'city', targetId: dId, troops: { spearman: 800, archer: 500, cavalry: 200 } });
+  const b = await call(B, { action: 'march', reqId: randomUUID(), targetKind: 'city', targetId: dId, troops: { ...emptyTroops(), spearman: 800, archer: 500, cavalry: 200 } });
   assert.equal(b.status, 200, JSON.stringify(b.body));
   await fast(call, B, b.body.city.marches[0].id);
   advance(30 * 60_000);
@@ -531,7 +532,7 @@ test('aceleradores: mitad o inmediato, solo propios, con gemas y sin duplicar', 
   await call(A, { action: 'bootstrap' });
   await call(B, { action: 'bootstrap' });
   const camp = (await repo.listCamps())[0]!.id;
-  const go = await call(A, { action: 'march', reqId: randomUUID(), targetKind: 'camp', targetId: camp, troops: { spearman: 100, archer: 0, cavalry: 0 } });
+  const go = await call(A, { action: 'march', reqId: randomUUID(), targetKind: 'camp', targetId: camp, troops: { ...emptyTroops(), spearman: 100, archer: 0, cavalry: 0 } });
   const m = go.body.city.marches[0];
   const now = go.body.serverTime;
   assert.equal((await fast(call, B, m.id)).body.code, 'NO_MARCH', 'no se pueden acelerar marchas ajenas');
@@ -555,7 +556,7 @@ test('refuerzo sin batalla: espera y vuelve con todas sus tropas', async () => {
   const [C, D] = [0, 1].map(() => `user:${randomUUID()}`) as [string, string];
   await call(C, { action: 'bootstrap' });
   await call(D, { action: 'bootstrap' });
-  const s0 = await call(C, { action: 'march', reqId: randomUUID(), mission: 'support', targetKind: 'city', targetId: D.slice(5), troops: { spearman: 100, archer: 0, cavalry: 0 } });
+  const s0 = await call(C, { action: 'march', reqId: randomUUID(), mission: 'support', targetKind: 'city', targetId: D.slice(5), troops: { ...emptyTroops(), spearman: 100, archer: 0, cavalry: 0 } });
   const m = s0.body.city.marches[0];
   advance(m.arriveAt - advance(0) + 10 * 60_000);
   assert.equal((await call(C, { action: 'sync' })).body.city.marches[0].state, 'outbound', 'espera en la ciudad aliada');
@@ -567,4 +568,95 @@ test('refuerzo sin batalla: espera y vuelve con todas sus tropas', async () => {
   assert.equal(end.body.city.marches.length, 0);
   assert.equal(end.body.city.troops.spearman, 800);
   assert.equal((await call(C, { action: 'reports' })).body.reports.length, 0);
+});
+
+// ── Fase 4: taller, aldeas, islas y barcos ─────────────────────────────
+async function richCity(repo: MemoryRepository, playerToken: string, levels: Record<string, number>, troops: Record<string, number> = {}, tools: Record<string, number> = {}) {
+  const id = playerToken.slice(5);
+  const c = (await repo.getCityByPlayer(id))!;
+  for (const [k, v] of Object.entries(levels)) (c.buildings as any)[k].level = v;
+  c.troops = { ...c.troops, ...troops };
+  c.tools = { ...c.tools, ...tools };
+  await repo.commitCity({ city: c, expectedVersion: c.version, ledger: [], xpDelta: 0 });
+}
+
+test('taller: fabricar herramientas, llevarlas en la marcha y gastarlas', async () => {
+  const { call, advance, repo } = await setup();
+  const t = `user:${randomUUID()}`;
+  const boot = await call(t, { action: 'bootstrap' });
+  await richCity(repo, t, { workshop: 0 });
+  assert.equal((await call(t, { action: 'craft', reqId: randomUUID(), tool: 'ladder', count: 3 })).body.code, 'NO_WORKSHOP');
+  await richCity(repo, t, { workshop: 3 });
+  const reqId = randomUUID();
+  const a = await call(t, { action: 'craft', reqId, tool: 'ram', count: 2 });
+  assert.equal(a.status, 200, JSON.stringify(a.body));
+  await call(t, { action: 'craft', reqId, tool: 'ram', count: 2 });
+  assert.equal(a.body.city.crafting.length, 1);
+  advance(60 * 60_000);
+  const b = await call(t, { action: 'sync' });
+  assert.equal(b.body.city.tools.ram, 2, 'se fabrican una sola vez');
+  assert.ok(b.body.completed.some((e: any) => e.kind === 'crafting' && e.count === 2));
+
+  const camp = boot.body.map.camps.find((c: any) => c.level === 1);
+  const go = (tools: any) => call(t, { action: 'march', reqId: randomUUID(), targetKind: 'camp', targetId: camp.id, troops: { cavalry: 50 }, tools });
+  assert.equal((await go({ ram: 3 })).body.code, 'NOT_ENOUGH_TOOLS');
+  assert.equal((await go({ oil: 1 })).status, 200, 'las de defensa se ignoran en un ataque');
+  const c = await go({ ram: 2 });
+  assert.equal(c.status, 200, JSON.stringify(c.body));
+  assert.equal(c.body.city.tools.ram, 0, 'las herramientas salen con el ejército');
+});
+
+test('aldeas: conquistar, cobrar tributo una vez y perderla', async () => {
+  const { call, advance, repo } = await setup();
+  const t = `user:${randomUUID()}`;
+  const boot = await call(t, { action: 'bootstrap' });
+  const land = boot.body.map.villages.filter((v: any) => !v.island);
+  assert.ok(land.length >= 10 && boot.body.map.villages.some((v: any) => v.island));
+  const v = land.find((x: any) => x.level === 1);
+  const send = await call(t, { action: 'march', reqId: randomUUID(), targetKind: 'village', targetId: v.id, troops: { cavalry: 200 } });
+  assert.equal(send.status, 200, JSON.stringify(send.body));
+  advance(send.body.city.marches[0].arriveAt - advance(0) + 15 * 60_000);
+  const s1 = await call(t, { action: 'sync' });
+  assert.ok(s1.body.completed.some((e: any) => e.kind === 'village' && e.captured), JSON.stringify(s1.body.completed));
+  const m1 = await call(t, { action: 'map' });
+  const mine = m1.body.map.villages.find((x: any) => x.id === v.id);
+  assert.equal(mine.isOwn, true);
+
+  advance(2 * 3600_000);
+  const reqId = randomUUID();
+  const col = await call(t, { action: 'collectVillages', reqId });
+  assert.equal(col.status, 200, JSON.stringify(col.body));
+  assert.ok((col.body.gained.wood ?? 0) >= 100, 'cobra unas 2 h de tributo');
+  const again = await call(t, { action: 'collectVillages', reqId });
+  assert.equal(again.body.gained, undefined, 'el reenvío no cobra dos veces');
+  assert.equal((await call(t, { action: 'collectVillages', reqId: randomUUID() })).body.code, 'NOTHING_TO_COLLECT');
+
+  // Otro señor la ataca y se la queda.
+  const t2 = `user:${randomUUID()}`;
+  await call(t2, { action: 'bootstrap' });
+  advance(3600_000);
+  const atk = await call(t2, { action: 'march', reqId: randomUUID(), targetKind: 'village', targetId: v.id, troops: { cavalry: 200 } });
+  assert.equal(atk.status, 200, JSON.stringify(atk.body));
+  advance(atk.body.city.marches[0].arriveAt - advance(0) + 15 * 60_000);
+  const s2 = await call(t2, { action: 'sync' });
+  assert.ok(s2.body.completed.some((e: any) => e.kind === 'village' && e.captured));
+  const back = s2.body.city.marches[0];
+  assert.ok((back.loot.wood ?? 0) > 0, 'se lleva el tributo pendiente');
+  const m2 = await call(t, { action: 'map' });
+  assert.equal(m2.body.map.villages.find((x: any) => x.id === v.id).isOwn, false);
+});
+
+test('islas: hacen falta barcos con plazas; los barcos solo van a islas', async () => {
+  const { call, repo } = await setup();
+  const t = `user:${randomUUID()}`;
+  const boot = await call(t, { action: 'bootstrap' });
+  const island = boot.body.map.villages.find((v: any) => v.island);
+  const land = boot.body.map.villages.find((v: any) => !v.island);
+  const go = (id: string, troops: any) => call(t, { action: 'march', reqId: randomUUID(), targetKind: 'village', targetId: id, troops });
+  assert.equal((await go(island.id, { spearman: 50 })).body.code, 'NEED_SHIPS');
+  await richCity(repo, t, { harbor: 5 }, { transport: 1, warship: 2 });
+  assert.equal((await go(island.id, { spearman: 100, transport: 1, warship: 2 })).body.code, 'NEED_SHIPS', '40 + 20 plazas < 100');
+  assert.equal((await go(land.id, { spearman: 10, warship: 1 })).body.code, 'SHIPS_AT_SEA');
+  const ok = await go(island.id, { spearman: 60, transport: 1, warship: 2 });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
 });

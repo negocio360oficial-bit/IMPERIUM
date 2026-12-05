@@ -1,10 +1,10 @@
 import Phaser from 'phaser';
-import { UNIT_TYPES, type CampDTO, type MapBattleDTO, type MapCityDTO, type MapDTO, type UnitType, type WorldDTO, type WorldMarchDTO } from '@imperium/shared';
+import { UNIT_TYPES, type CampDTO, type MapBattleDTO, type MapCityDTO, type MapDTO, type UnitType, type VillageDTO, type WorldDTO, type WorldMarchDTO } from '@imperium/shared';
 import { fromWorld, toWorld, type WorldPick } from '../bridge';
 import { SPRITES, spriteUrl, tierForLevel } from '../art/sprites';
 import { hexToRgb, rng } from '../art/iso';
 import { TERRAIN_SCALE, TERRAIN_SIZE, paintWorld, terrainOrigin, tileToWorld } from './terrain';
-import { WALK_FRAMES, addFire, ensureFx, figure, figureOrigin, type FigureKind } from './troopArt';
+import { WALK_FRAMES, addFire, ensureFx, loadUnits, setFigure, type FigureKind } from './troopArt';
 
 /**
  * Mapa del mundo en Phaser: terreno isométrico, castillos por nivel y color de
@@ -58,6 +58,12 @@ interface CampEnt {
   label: Phaser.GameObjects.Container;
   smoke: Phaser.GameObjects.Particles.ParticleEmitter | null;
 }
+interface VillageEnt {
+  data: VillageDTO;
+  key: string;
+  sprite: Phaser.GameObjects.Image;
+  label: Phaser.GameObjects.Container;
+}
 interface Fig {
   img: Phaser.GameObjects.Image;
   kind: FigureKind;
@@ -65,6 +71,7 @@ interface Fig {
   along: number;
   side: number;
   phase: number;
+  scale: number;
 }
 interface ArmyEnt {
   data: WorldMarchDTO;
@@ -87,6 +94,7 @@ export class WorldScene extends Phaser.Scene {
   private clockOffset = 0;
   private cities = new Map<string, CityEnt>();
   private camps = new Map<string, CampEnt>();
+  private villages = new Map<string, VillageEnt>();
   private armies = new Map<string, ArmyEnt>();
   private battles = new Map<string, BattleEnt>();
   private paths!: Phaser.GameObjects.Graphics;
@@ -123,9 +131,10 @@ export class WorldScene extends Phaser.Scene {
 
   create() {
     ensureFx(this);
+    loadUnits(this);
     this.cameras.main.setBackgroundColor('#122a40');
     // Terreno: se pinta una vez (determinista) con los reinos del mundo.
-    const pois = [...this.map.cities.map((c) => ({ x: c.x, y: c.y })), ...this.map.camps.map((c) => ({ x: c.x, y: c.y }))];
+    const pois = [...this.map.cities.map((c) => ({ x: c.x, y: c.y })), ...this.map.camps.map((c) => ({ x: c.x, y: c.y })), ...(this.map.villages ?? []).map((v) => ({ x: v.x, y: v.y }))];
     const terrain = paintWorld({
       kingdoms: this.world.kingdoms,
       pois,
@@ -312,6 +321,10 @@ export class WorldScene extends Phaser.Scene {
       const e = this.camps.get(s.id);
       return e ? [e.sprite.x, e.sprite.y, 1] : null;
     }
+    if (s.kind === 'village') {
+      const e = this.villages.get(s.id);
+      return e ? [e.sprite.x, e.sprite.y, 0.9] : null;
+    }
     if (s.kind === 'battle') {
       const b = this.battles.get(s.id);
       if (!b) return null;
@@ -333,6 +346,7 @@ export class WorldScene extends Phaser.Scene {
     for (const [id, e] of this.cities) if (!seenC.has(id)) this.destroyCity(e), this.cities.delete(id);
 
     for (const c of map.camps) this.upsertCamp(c);
+    for (const v of map.villages ?? []) this.upsertVillage(v);
 
     const seenM = new Set<string>();
     for (const m of map.marches) {
@@ -479,6 +493,37 @@ export class WorldScene extends Phaser.Scene {
     e.data = c;
   }
 
+  /** Aldea: castillito con el color de su señor (gris si es libre). */
+  private upsertVillage(v: VillageDTO) {
+    const key = `s:w_castle_${v.color ? castleColor(v.color) : 'yellow'}_1|${v.ownerId ?? ''}|${v.isOwn}`;
+    let e = this.villages.get(v.id);
+    if (e && e.key !== key) {
+      e.sprite.destroy();
+      e.label.destroy();
+      this.villages.delete(v.id);
+      e = undefined;
+    }
+    if (!e) {
+      const tex = key.split('|')[0]!;
+      const info = SPRITES[tex.slice(2)]!;
+      const [wx, wy] = tileToWorld(v.x, v.y);
+      const sc = 0.4;
+      const sprite = this.add
+        .image(wx, wy, tex)
+        .setOrigin(info.ax / info.w, info.ay / info.h)
+        .setScale(sc)
+        .setDepth(wy)
+        .setInteractive({ pixelPerfect: true, alphaTolerance: 30, useHandCursor: true });
+      if (!v.ownerId) sprite.setTint(0xb9ad94);
+      this.clickable(sprite, { kind: 'village', id: v.id });
+      const label = this.plate(v.isOwn ? `${v.name} (tuya)` : v.name, v.color ?? '#7d6f52', v.isOwn, `Aldea ${v.level}${v.island ? ' · isla' : ''}`);
+      label.setPosition(wx, wy - info.ay * sc - 4);
+      e = { data: v, key, sprite, label };
+      this.villages.set(v.id, e);
+    }
+    e.data = v;
+  }
+
   // ── Ejércitos ─────────────────────────────────────────────────────────
   private createArmy(m: WorldMarchDTO): ArmyEnt {
     const r = rng(parseInt(m.id.replace(/[^0-9a-f]/g, '').slice(0, 8), 16) || 1);
@@ -486,7 +531,7 @@ export class WorldScene extends Phaser.Scene {
     const n = Math.max(2, Math.min(11, Math.round(Math.log2(m.size + 1) * 1.6)));
     // Reparte las figuras según la proporción de cada tipo.
     const kinds: FigureKind[] = [];
-    const order: UnitType[] = ['cavalry', 'spearman', 'archer'];
+    const order: UnitType[] = ['cavalry', 'swordsman', 'spearman', 'archer', 'catapult', 'warship', 'transport'];
     for (const u of order) {
       const c = Math.round((m.mix[u] ?? 0) * n);
       for (let i = 0; i < c; i++) kinds.push(u);
@@ -495,9 +540,10 @@ export class WorldScene extends Phaser.Scene {
     const figs: Fig[] = [];
     const root = this.add.container(0, 0);
     const add = (kind: FigureKind, along: number, side: number, scale: number) => {
-      const [ox, oy] = figureOrigin(kind);
-      const img = this.add.image(0, 0, figure(this, kind, color, 0)).setOrigin(ox, oy).setScale(scale);
-      figs.push({ img, kind, along, side, phase: Math.floor(r() * WALK_FRAMES) });
+      const img = this.add.image(0, 0, '__DEFAULT');
+      setFigure(img, kind, color, 0, 'walk');
+      // Los personajes reales (hojas 3D) son más grandes que las figuras dibujadas.
+      figs.push({ img, kind, along, side, phase: Math.floor(r() * WALK_FRAMES), scale });
       root.add(img);
     };
     add('banner', 14, 0, 0.42);
@@ -583,13 +629,17 @@ export class WorldScene extends Phaser.Scene {
       a.dust.emitting = !arrived;
       // Formación: "along" en la dirección de marcha, "side" perpendicular en pantalla.
       const flip = ux < 0;
-      const step = arrived ? 0 : Math.floor(time / 130);
+      const back = uy < -0.2;
+      const step = Math.floor(time / 130);
+      const fighting = arrived && m.state === 'outbound';
       for (const f of a.figs) {
         const fx = ux * f.along + -uy * f.side * 0.6;
         const fy = uy * f.along * 0.5 + ux * f.side * 0.5;
         f.img.setPosition(fx, fy);
-        f.img.setFlipX(flip);
-        if (f.kind !== 'cart' || !arrived) f.img.setTexture(figure(this, f.kind, a.color, step + f.phase));
+        const pose = f.kind === 'banner' || f.kind === 'cart' ? 'walk' : fighting ? 'attack' : arrived ? 'idle' : 'walk';
+        if (f.kind !== 'cart' || !arrived) setFigure(f.img, f.kind, a.color, pose === 'idle' ? 0 : step + f.phase, pose, back);
+        // Los personajes reales (hojas 3D) son más grandes que las figuras dibujadas.
+        f.img.setFlipX(flip).setScale(f.img.getData('fig') === 'unit' ? f.scale * 0.62 : f.scale);
       }
       a.root.sort('y');
       // Llegada: combate hasta que el servidor lo resuelva y llegue el mapa nuevo.
@@ -653,6 +703,7 @@ export class WorldScene extends Phaser.Scene {
     const s = this.uiScale();
     for (const e of this.cities.values()) e.label.setScale(s * 0.8);
     for (const e of this.camps.values()) e.label.setScale(s * 0.75);
+    for (const e of this.villages.values()) e.label.setScale(s * 0.7);
     const z = this.cameras.main.zoom;
     const ka = Phaser.Math.Clamp((0.75 - z) * 1.6, 0, 0.6);
     for (const t of this.kingdomLabels) t.setAlpha(ka).setScale(Phaser.Math.Clamp(0.6 / z, 1, 2.2));

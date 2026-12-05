@@ -1,4 +1,5 @@
-import { armyAttack, cityDefense, emptyTroops, UNIT_TYPES, type TroopCounts } from './military.js';
+import { armyAttack, armySiege, cityDefense, emptyTroops, UNIT_TYPES, type TroopCounts } from './military.js';
+import type { ToolCounts } from './tools.js';
 import type { ResearchLevels } from './research.js';
 
 /**
@@ -47,6 +48,8 @@ export interface SiegeArmy {
   joinAt: number;
   troops: TroopCounts;
   research?: ResearchLevels | null;
+  /** Herramientas de asalto que lleva (solo atacantes). */
+  tools?: Partial<ToolCounts> | null;
 }
 
 export interface SiegeInput {
@@ -58,6 +61,8 @@ export interface SiegeInput {
   garrisonResearch?: ResearchLevels | null;
   wall: number;
   watchtower: number;
+  /** Herramientas de defensa que usa el lugar atacado (aceite, estacas, flechas incendiarias). */
+  defenseTools?: Partial<ToolCounts> | null;
   /** Se simulan las rondas que ocurren hasta este instante (Infinity = hasta el final). */
   until: number;
 }
@@ -91,6 +96,9 @@ export function armyStrength(side: SiegeSide, troops: TroopCounts, research?: Re
   return side === 'attack' ? armyAttack(troops, research ?? undefined) : cityDefense({ wall: 0, watchtower: 0 }, troops, research ?? undefined).troops;
 }
 
+/** Parte del poder de asedio de las catapultas que se aplica a la muralla en cada ronda. */
+export const SIEGE_CATAPULT_SHARE = 0.25;
+
 /** La muralla cae (brecha) cuando le queda esta fracción o menos. */
 export const SIEGE_BREACH_AT = 0.35;
 /** Mientras la muralla resiste, se lleva esta parte del daño; el resto, las tropas que la defienden. */
@@ -106,7 +114,13 @@ export function simulateSiege(input: SiegeInput): SiegeResult {
   const base = new Map(input.armies.map((a) => [a.id, armyStrength(a.side, a.troops, a.research)]));
   const garrisonBase = armyStrength('defense', input.garrison, input.garrisonResearch);
   const fortDef = cityDefense({ wall: input.wall, watchtower: input.watchtower }, emptyTroops(), input.garrisonResearch ?? undefined);
-  const fortBase = fortDef.wall + fortDef.tower;
+  const dt = input.defenseTools ?? {};
+  const fortBase = (fortDef.wall + fortDef.tower) * (1 + 0.05 * (dt.stakes ?? 0));
+  // Bajas extra del atacante: aceite (antes de la brecha) y flechas incendiarias (siempre).
+  const oilMul = 1 + 0.04 * (dt.oil ?? 0);
+  const arrowMul = 1 + 0.03 * (dt.fire_arrows ?? 0);
+  const siegeOf = new Map(input.armies.map((a) => [a.id, armySiege(a.troops)]));
+  const toolMul = (a: SiegeArmy) => 1 + 0.04 * (a.tools?.ladder ?? 0) + 0.06 * (a.tools?.ram ?? 0);
   const alive: Record<string, number> = { garrison: 1, fort: 1 };
   for (const a of input.armies) alive[a.id] = 1;
   const joined: Record<string, number> = {};
@@ -154,18 +168,30 @@ export function simulateSiege(input: SiegeInput): SiegeResult {
       rounds.push({ at, attack: A, defense: 0 });
       return res('attack', at);
     }
-    const fa = Math.min(SIEGE_MAX_ROUND_LOSS, (SIEGE_ROUND_DAMAGE * D) / A);
+    const walled = breach === null;
+    const fa = Math.min(SIEGE_MAX_ROUND_LOSS, (SIEGE_ROUND_DAMAGE * D) / A) * arrowMul * (walled ? oilMul : 1);
     const lossD = Math.min(SIEGE_MAX_ROUND_LOSS * D, SIEGE_ROUND_DAMAGE * A);
-    const fortLoss = breach === null ? Math.min(F, lossD * (T > 0 ? SIEGE_WALL_SHARE : 1)) : 0;
-    const ft = T > 0 ? Math.min(1, (lossD - fortLoss) / T) : 0;
-    for (const a of inSide('attack')) alive[a.id] = alive[a.id]! * (1 - fa);
+    let fortLoss = 0;
+    if (walled) {
+      // Escaleras y arietes multiplican el daño a la muralla (según el peso de cada ejército);
+      // las catapultas añaden daño propio que solo va a la muralla.
+      const atk = inSide('attack');
+      const mul = atk.reduce((s, a) => s + base.get(a.id)! * alive[a.id]! * toolMul(a), 0) / A;
+      const siege = SIEGE_CATAPULT_SHARE * atk.reduce((s, a) => s + siegeOf.get(a.id)! * alive[a.id]!, 0);
+      fortLoss = Math.min(F, lossD * (T > 0 ? SIEGE_WALL_SHARE : 1) * mul + siege);
+    }
+    const ft = T > 0 ? Math.min(1, Math.max(0, lossD - Math.min(lossD, fortLoss)) / T) : 0;
+    for (const a of inSide('attack')) {
+      const shield = walled ? Math.max(0.5, 1 - 0.03 * (a.tools?.mantlet ?? 0)) : 1;
+      alive[a.id] = alive[a.id]! * (1 - Math.min(SIEGE_MAX_ROUND_LOSS * 1.5, fa * shield));
+    }
     for (const a of inSide('defense')) alive[a.id] = alive[a.id]! * (1 - ft);
     alive.garrison = alive.garrison! * (1 - ft);
     if (fortBase > 0 && breach === null) {
       alive.fort = Math.max(0, alive.fort! - fortLoss / fortBase);
       if (alive.fort <= SIEGE_BREACH_AT) breach = r;
     }
-    const A2 = A * (1 - fa);
+    const A2 = inSide('attack').reduce((s, a) => s + base.get(a.id)! * alive[a.id]!, 0);
     const T2 = T * (1 - ft);
     const D2 = T2 + (breach === null ? fortBase * alive.fort! : 0);
     rounds.push({ at, attack: A2, defense: D2 });

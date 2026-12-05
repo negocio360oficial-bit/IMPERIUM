@@ -39,7 +39,7 @@ export const toScene = new Channel<ToScene>();
 export const fromScene = new Channel<FromScene>();
 
 // ── Mapa del mundo ─────────────────────────────────────────────────────
-export type WorldPick = { kind: 'camp' | 'city' | 'march' | 'battle'; id: string } | null;
+export type WorldPick = { kind: 'camp' | 'city' | 'march' | 'battle' | 'village'; id: string } | null;
 
 export interface ToWorld {
   map: import('@imperium/shared').MapDTO;

@@ -51,6 +51,23 @@ import {
   type Tile,
   type TroopCounts,
   type UnitType,
+  type VillageDTO,
+  ISLANDS,
+  TOOL_TYPES,
+  TOOLS,
+  UNITS as UNIT_DEFS,
+  clampAttackTools,
+  defenseToolsFor,
+  navalNeeds,
+  toolsTotal,
+  villageGuards,
+  villageSlots,
+  villageStash,
+  villageTribute,
+  villageWall,
+  villageXp,
+  VILLAGE_TRIBUTE_CAP_H,
+  type ToolCounts,
 } from '@imperium/shared';
 import {
   VersionConflictError,
@@ -60,6 +77,7 @@ import {
   type MarchRecord,
   type MarchTransition,
   type ReportRecord,
+  type VillageRecord,
 } from '../persistence/repository.js';
 import { GameError, completeDue, type RuleOptions } from './rules.js';
 
@@ -102,8 +120,10 @@ function report(m: MarchRecord, defenderId: string | null, defenderName: string,
 }
 
 // ── Batallas por rondas (campamentos y ciudades) ─────────────────────────
+type SiegeKind = 'camp' | 'city' | 'village';
+
 interface SiegePlan {
-  kind: 'camp' | 'city';
+  kind: SiegeKind;
   targetId: string;
   first: MarchRecord;
   attacks: MarchRecord[];
@@ -113,6 +133,9 @@ interface SiegePlan {
   occupied: boolean;
   campLevel: number;
   defender: CityState | null;
+  village: VillageRecord | null;
+  /** Herramientas de defensa que gasta la ciudad atacada. */
+  defenseTools: ToolCounts | null;
   result: SiegeResult;
 }
 
@@ -134,7 +157,7 @@ function cityOfCached(repo: GameRepository, cache: ResearchCache, playerId: stri
  */
 async function planSiege(
   repo: GameRepository,
-  kind: 'camp' | 'city',
+  kind: SiegeKind,
   targetId: string,
   marches: MarchRecord[],
   defender: CityState | null,
@@ -142,6 +165,7 @@ async function planSiege(
   now: number,
   opts: RuleOptions,
   cache: ResearchCache = new Map(),
+  village: VillageRecord | null = null,
 ): Promise<SiegePlan | null> {
   const attacks = marches.filter((m) => m.mission === 'attack').sort((a, b) => a.arriveAt - b.arriveAt);
   const first = attacks[0];
@@ -151,11 +175,19 @@ async function planSiege(
   const supports = kind === 'city' ? marches.filter((m) => m.mission === 'support' && m.arriveAt + hold >= first.arriveAt) : [];
   const occupied = kind === 'camp' && !!camp && (camp.defeatedUntil === null || camp.defeatedUntil <= first.arriveAt);
   const campLevel = camp?.level ?? 1;
-  const garrison = kind === 'city' ? (defender?.troops ?? emptyTroops()) : occupied ? campTroops(campLevel) : emptyTroops();
+  const garrison =
+    kind === 'city'
+      ? (defender?.troops ?? emptyTroops())
+      : kind === 'village'
+        ? villageGuards(village?.level ?? 1, village?.island ?? false)
+        : occupied
+          ? campTroops(campLevel)
+          : emptyTroops();
+  const defenseTools = kind === 'city' && defender ? defenseToolsFor(defender.tools) : null;
   const armies: SiegeArmy[] = [];
   for (const m of [...attacks, ...supports]) {
     const c = await cityOfCached(repo, cache, m.playerId);
-    armies.push({ id: m.id, side: m.mission === 'attack' ? 'attack' : 'defense', joinAt: m.arriveAt, troops: m.troops, research: c?.research ?? null });
+    armies.push({ id: m.id, side: m.mission === 'attack' ? 'attack' : 'defense', joinAt: m.arriveAt, troops: m.troops, research: c?.research ?? null, tools: m.tools });
   }
   const result = simulateSiege({
     startAt: first.arriveAt,
@@ -163,11 +195,12 @@ async function planSiege(
     armies,
     garrison,
     garrisonResearch: defender?.research ?? null,
-    wall: defender?.buildings.wall.level ?? 0,
+    wall: kind === 'village' ? villageWall(village?.level ?? 1) : (defender?.buildings.wall.level ?? 0),
     watchtower: defender?.buildings.watchtower.level ?? 0,
+    defenseTools,
     until: now,
   });
-  return { kind, targetId, first, attacks, supports, garrison, occupied, campLevel, defender, result };
+  return { kind, targetId, first, attacks, supports, garrison, occupied, campLevel, defender, village, defenseTools, result };
 }
 
 function sumTroops(list: TroopCounts[]): TroopCounts {
@@ -209,6 +242,11 @@ async function settleSiege(repo: GameRepository, plan: SiegePlan, selfId: string
   let pool: Partial<Resources> = {};
   if (win && plan.kind === 'camp' && plan.occupied) pool = campLoot(plan.campLevel);
   if (win && plan.kind === 'city' && plan.defender) pool = cityLootable(plan.defender.resources, plan.defender.buildings.warehouse.level);
+  const vil = plan.village;
+  if (win && plan.kind === 'village' && vil) {
+    // Aldea con dueño: se saquea el tributo pendiente; aldea libre: sus reservas.
+    pool = vil.ownerId ? villageTribute(vil.level, vil.island, vil.collectedAt, endAt, opts.gameSpeed) : villageStash(vil.level, vil.island);
+  }
   const loots: Partial<Resources>[] = win ? splitLoot(pool, atts.map((m) => carryCapacity(survivorsOf(m)))) : atts.map(() => ({}));
   const lootTotal: Partial<Resources> = {};
   for (const l of loots) for (const k of LOOT_KEYS) if (l[k]) lootTotal[k] = (lootTotal[k] ?? 0) + l[k]!;
@@ -227,15 +265,17 @@ async function settleSiege(repo: GameRepository, plan: SiegePlan, selfId: string
     };
   });
 
-  const defenderPlayer = plan.kind === 'city' ? await repo.getPlayer(plan.targetId) : null;
+  // Dueño que defiende: el de la ciudad o el de la aldea (si tiene).
+  const defenderId = plan.kind === 'city' ? plan.targetId : plan.kind === 'village' ? (vil?.ownerId ?? null) : null;
+  const defenderPlayer = defenderId ? await repo.getPlayer(defenderId) : null;
   const defenderName = plan.kind === 'city' ? (defenderPlayer?.name ?? plan.first.targetName) : plan.first.targetName;
   const attackerName = armyNames(atts);
-  const participants = [...new Set([...atts.map((m) => m.playerId), ...sups.map((m) => m.playerId), ...(plan.kind === 'city' ? [plan.targetId] : [])])];
+  const participants = [...new Set([...atts.map((m) => m.playerId), ...sups.map((m) => m.playerId), ...(defenderId ? [defenderId] : [])])];
   const rep: ReportRecord = {
     id: crypto.randomUUID(),
     marchId: plan.first.id,
     attackerId: plan.first.playerId,
-    defenderId: plan.kind === 'city' ? plan.targetId : null,
+    defenderId,
     participants,
     at: endAt,
     data: {
@@ -249,9 +289,10 @@ async function settleSiege(repo: GameRepository, plan: SiegePlan, selfId: string
       attackerLost: sumTroops(atts.map(lostOf)),
       defenderTroops: plan.garrison,
       defenderLost: garrisonLost,
-      wall: plan.defender?.buildings.wall.level ?? 0,
+      wall: plan.kind === 'village' ? villageWall(vil?.level ?? 1) : (plan.defender?.buildings.wall.level ?? 0),
       watchtower: plan.defender?.buildings.watchtower.level ?? 0,
       loot: lootTotal,
+      ...(plan.defenseTools && toolsTotal(plan.defenseTools) > 0 ? { defenseTools: plan.defenseTools } : {}),
       rounds: r.rounds.length,
       breachRound: r.breachRound,
       startAt: plan.first.arriveAt,
@@ -268,7 +309,35 @@ async function settleSiege(repo: GameRepository, plan: SiegePlan, selfId: string
   };
   const mine = (id: string) => (id === selfId ? out.completed : undefined);
 
-  if (plan.kind === 'camp') {
+  let captured = false;
+  if (plan.kind === 'village') {
+    const lead = await settledCity(repo, plan.first.playerId, now, opts, mine(plan.first.playerId));
+    const xp = win ? villageXp(vil!.level, vil!.island) : 0;
+    const others = [...new Set(atts.map((m) => m.playerId))].filter((id) => id !== plan.first.playerId);
+    let owner = vil!.ownerId;
+    if (win) {
+      const villages = await repo.listVillages();
+      const owned = villages.filter((v) => v.ownerId === plan.first.playerId).length;
+      if (owner !== plan.first.playerId && owned < villageSlots(lead.buildings.castle.level)) {
+        owner = plan.first.playerId;
+        captured = true;
+      }
+    }
+    rep.data.villageCaptured = captured;
+    await repo.commitCity({
+      city: lead,
+      expectedVersion: lead.version,
+      ledger: [],
+      xpDelta: xp,
+      effects: {
+        extraTransitions: transitions,
+        reports: [rep],
+        ...(xp ? { xpGrants: others.map((playerId) => ({ playerId, xp })) } : {}),
+        // Ganar reinicia el tributo (se lo llevan los atacantes) y, si hay hueco, cambia el dueño.
+        ...(win ? { villageCapture: { id: vil!.id, expectedOwner: vil!.ownerId, owner, at: endAt } } : {}),
+      },
+    });
+  } else if (plan.kind === 'camp') {
     // Se confirma en la ciudad del primer atacante; los demás reciben su experiencia en la misma transacción.
     const lead = await settledCity(repo, plan.first.playerId, now, opts, mine(plan.first.playerId));
     const xp = win && plan.occupied ? campXp(plan.campLevel) : 0;
@@ -287,14 +356,16 @@ async function settleSiege(repo: GameRepository, plan: SiegePlan, selfId: string
     });
   } else {
     const def = plan.defender!;
-    const next: CityState = { ...def, resources: { ...def.resources }, troops: subtractTroops(def.troops, garrisonLost) };
+    const next: CityState = { ...def, resources: { ...def.resources }, troops: subtractTroops(def.troops, garrisonLost), tools: { ...def.tools } };
+    // Las herramientas de defensa se gastan en la batalla, se gane o se pierda.
+    for (const k of TOOL_TYPES) next.tools[k] = Math.max(0, next.tools[k] - (plan.defenseTools?.[k] ?? 0));
     for (const k of LOOT_KEYS) next.resources[k] -= lootTotal[k] ?? 0;
     const negLoot: Partial<Resources> = {};
     for (const k of LOOT_KEYS) if (lootTotal[k]) negLoot[k] = -lootTotal[k]!;
     await repo.commitCity({
       city: next,
       expectedVersion: def.version,
-      ledger: [{ requestId: null, reason: 'raid_loss', delta: { ...negLoot, troops: garrisonLost, march: plan.first.id }, balanceAfter: next.resources }],
+      ledger: [{ requestId: null, reason: 'raid_loss', delta: { ...negLoot, troops: garrisonLost, march: plan.first.id, ...(plan.defenseTools ? { tools: plan.defenseTools } : {}) }, balanceAfter: next.resources }],
       xpDelta: 0,
       effects: { extraTransitions: transitions, reports: [rep] },
     });
@@ -304,6 +375,10 @@ async function settleSiege(repo: GameRepository, plan: SiegePlan, selfId: string
   const target = plan.first.targetName;
   for (const id of new Set(atts.map((m) => m.playerId))) mine(id)?.push({ kind: 'battle', role: 'attacker', win, target, opponent: defenderName });
   if (plan.kind === 'city') mine(plan.targetId)?.push({ kind: 'battle', role: 'defender', win, target, opponent: attackerName });
+  if (plan.kind === 'village') {
+    if (captured) mine(plan.first.playerId)?.push({ kind: 'village', target: vil!.name, captured: true });
+    if (captured && vil!.ownerId) mine(vil!.ownerId)?.push({ kind: 'village', target: vil!.name, captured: false, lost: true });
+  }
   for (const id of new Set(sups.map((m) => m.playerId))) {
     if (id !== plan.targetId) mine(id)?.push({ kind: 'battle', role: 'defender', win, target, opponent: attackerName, support: true });
   }
@@ -328,7 +403,7 @@ async function releaseSupport(repo: GameRepository, m: MarchRecord, selfId: stri
  * quienes iban hacia allí, refuerzos que se cansaron de esperar y la batalla,
  * si ya terminó. Devuelve true si cambió algo.
  */
-async function resolveTarget(repo: GameRepository, kind: 'camp' | 'city', targetId: string, selfId: string, now: number, opts: RuleOptions, out: WarResult): Promise<boolean> {
+async function resolveTarget(repo: GameRepository, kind: SiegeKind, targetId: string, selfId: string, now: number, opts: RuleOptions, out: WarResult): Promise<boolean> {
   let marches = await repo.listTargetMarches(kind, targetId);
   let changed = false;
   for (const m of marches) {
@@ -348,7 +423,8 @@ async function resolveTarget(repo: GameRepository, kind: 'camp' | 'city', target
   const mine = (id: string) => (id === selfId ? out.completed : undefined);
   const defender = kind === 'city' ? await settledCity(repo, targetId, now, opts, mine(targetId)) : null;
   const camp = kind === 'camp' ? await repo.getCamp(targetId) : null;
-  const plan = await planSiege(repo, kind, targetId, marches, defender, camp, now, opts);
+  const village = kind === 'village' ? await repo.getVillage(targetId) : null;
+  const plan = await planSiege(repo, kind, targetId, marches, defender, camp, now, opts, new Map(), village);
   if (!plan || !plan.result.winner || plan.result.endAt! > now) return changed;
   await settleSiege(repo, plan, selfId, now, opts, out);
   return true;
@@ -548,6 +624,7 @@ export async function startMarch(
   now: number,
   opts: RuleOptions,
   mission: MarchMission = 'attack',
+  toolsIn: unknown = null,
 ) {
   const sent = emptyTroops();
   for (const u of UNIT_TYPES) sent[u] = Math.max(0, Math.floor(troops[u] ?? 0));
@@ -557,6 +634,15 @@ export async function startMarch(
   }
 
   if (mission === 'support' && target.kind !== 'city') throw new GameError('BAD_MISSION', 'Solo se pueden enviar refuerzos a la ciudad de otro jugador.');
+  // Herramientas de asalto: solo en ataques a ciudades, aldeas o campamentos, y sin pasar de lo que hay en el almacén.
+  const tools = clampAttackTools(toolsIn);
+  if (toolsTotal(tools) > 0) {
+    if (mission !== 'attack' || target.kind === 'march') throw new GameError('BAD_TOOLS', 'Las herramientas de asedio solo sirven para atacar un lugar.');
+    for (const k of TOOL_TYPES) {
+      if (tools[k] > city.tools[k]) throw new GameError('NOT_ENOUGH_TOOLS', `No tienes tantas unidades de ${TOOLS[k].name.toLowerCase()}.`);
+    }
+  }
+  const naval = navalNeeds(sent);
   // Con la ciudad bajo asedio, nadie sale por la puerta.
   const active = await repo.listActiveMarches(attacker.id);
   if (active.incoming.some((m) => m.mission === 'attack' && m.targetKind === 'city' && m.arriveAt <= now)) {
@@ -591,6 +677,19 @@ export async function startMarch(
     if (!camp) throw new GameError('NO_TARGET', 'Ese campamento no existe.');
     to = { x: camp.x, y: camp.y };
     targetName = `${camp.name} (Nv. ${camp.level})`;
+  } else if (target.kind === 'village') {
+    const v = await repo.getVillage(target.id);
+    if (!v) throw new GameError('NO_TARGET', 'Esa aldea no existe.');
+    if (v.ownerId === attacker.id) throw new GameError('SELF', 'Esa aldea ya es tuya.');
+    to = { x: v.x, y: v.y };
+    targetName = `${v.name} (Nv. ${v.level})`;
+    targetPlayerId = v.ownerId;
+    if (v.island) {
+      if (naval.ships === 0) throw new GameError('NEED_SHIPS', 'Esa aldea está en una isla: necesitas barcos del Puerto para llegar.');
+      if (naval.seats > naval.capacity) {
+        throw new GameError('NEED_SHIPS', `Tus barcos llevan ${naval.capacity} plazas y el ejército necesita ${naval.seats}. Añade barcos de transporte.`);
+      }
+    }
   } else {
     if (target.id === attacker.id) {
       throw new GameError('SELF', mission === 'support' ? 'Tus tropas ya defienden tu ciudad.' : 'No puedes atacar tu propia ciudad.');
@@ -607,12 +706,18 @@ export async function startMarch(
     targetPlayerId = defender.id;
   }
 
+  const toIsland = target.kind === 'village' && ISLANDS.some((i) => Math.hypot(i.x - to.x, i.y - to.y) <= i.r);
+  if (naval.ships > 0 && !toIsland) throw new GameError('SHIPS_AT_SEA', 'Los barcos solo pueden navegar hasta las aldeas de las islas.');
   if (active.own.length >= MARCH_SLOTS) throw new GameError('MARCH_SLOTS', `Solo puedes tener ${MARCH_SLOTS} marchas fuera a la vez.`);
 
-  const sec = arriveAt ? Math.ceil((arriveAt - now) / 1000) : marchTimeSec(sent, tileDistance(from, to), opts.gameSpeed);
+  // Por mar manda la velocidad de los barcos (las tropas van a bordo).
+  const pace = toIsland ? onlyShips(sent) : sent;
+  const sec = arriveAt ? Math.ceil((arriveAt - now) / 1000) : marchTimeSec(pace, tileDistance(from, to), opts.gameSpeed);
   if (!arriveAt) arriveAt = now + sec * 1000;
   const next = settleResources(structuredClone(city), now, opts.gameSpeed);
   next.troops = subtractTroops(next.troops, sent);
+  next.tools = { ...next.tools };
+  for (const k of TOOL_TYPES) next.tools[k] -= tools[k];
   const march: MarchRecord = {
     id: crypto.randomUUID(),
     playerId: attacker.id,
@@ -629,6 +734,7 @@ export async function startMarch(
     originY: from.y,
     targetPhase,
     troops: sent,
+    tools: toolsTotal(tools) > 0 ? tools : {},
     loot: {},
     state: 'outbound',
     departAt: now,
@@ -639,8 +745,14 @@ export async function startMarch(
     city: next,
     march,
     timeSec: sec,
-    ledger: [{ requestId: reqId, reason: 'march_start' as const, delta: { troops: sent, march: march.id }, balanceAfter: next.resources }],
+    ledger: [{ requestId: reqId, reason: 'march_start' as const, delta: { troops: sent, march: march.id, ...(toolsTotal(tools) > 0 ? { tools } : {}) }, balanceAfter: next.resources }],
   };
+}
+
+function onlyShips(t: TroopCounts): TroopCounts {
+  const out = emptyTroops();
+  for (const u of UNIT_TYPES) if (UNIT_DEFS[u].naval) out[u] = t[u];
+  return out;
 }
 
 // ── Aceleradores ───────────────────────────────────────────────────────
@@ -727,12 +839,13 @@ function lossShare(lost: TroopCounts, had: TroopCounts): number {
 }
 
 export async function buildMap(repo: GameRepository, playerId: string, now: number, opts: RuleOptions): Promise<MapDTO> {
-  const [kingdoms, cities, camps, marches, battles] = await Promise.all([
+  const [kingdoms, cities, camps, marches, battles, villages] = await Promise.all([
     repo.listKingdoms(),
     repo.listMapCities(),
     repo.listCamps(),
     repo.listWorldMarches(300),
     repo.listRecentBattles(now - BATTLE_WINDOW_MS, 60),
+    repo.listVillages(),
   ]);
   const byId = new Map(kingdoms.map((k) => [k.id, k]));
   const cityOf = new Map(cities.map((c) => [c.playerId, c]));
@@ -813,12 +926,13 @@ export async function buildMap(repo: GameRepository, playerId: string, now: numb
   const cache: ResearchCache = new Map();
   const r2 = (v: number) => Math.round(v * 100) / 100;
   for (const list of groups.values()) {
-    const kind = list[0]!.targetKind as 'camp' | 'city';
+    const kind = list[0]!.targetKind as SiegeKind;
     const targetId = list[0]!.targetId;
     if (!list.some((m) => m.mission === 'attack' && m.arriveAt <= now)) continue;
     const defender = kind === 'city' ? await cityOfCached(repo, cache, targetId) : null;
     const camp = kind === 'camp' ? (camps.find((c) => c.id === targetId) ?? null) : null;
-    const plan = await planSiege(repo, kind, targetId, list, defender, camp, now, opts, cache);
+    const village = kind === 'village' ? (villages.find((v) => v.id === targetId) ?? null) : null;
+    const plan = await planSiege(repo, kind, targetId, list, defender, camp, now, opts, cache, village);
     if (!plan) continue;
     const r = plan.result;
     const fought = [...plan.attacks, ...plan.supports].filter((m) => r.joined[m.id] !== undefined);
@@ -829,8 +943,8 @@ export async function buildMap(repo: GameRepository, playerId: string, now: numb
       x: plan.first.targetX,
       y: plan.first.targetY,
       name: plan.first.targetName,
-      defenderName: kind === 'city' ? (cityOf.get(targetId)?.name ?? plan.first.targetName) : 'Bandidos',
-      defenderColor: kind === 'city' ? colorOf(targetId) : BANDIT_COLOR,
+      defenderName: kind === 'city' ? (cityOf.get(targetId)?.name ?? plan.first.targetName) : kind === 'village' ? 'Milicia de la aldea' : 'Bandidos',
+      defenderColor: kind === 'city' ? colorOf(targetId) : kind === 'village' && village?.ownerId ? colorOf(village.ownerId) : BANDIT_COLOR,
       startAt: plan.first.arriveAt,
       roundMs: siegeRoundMs(opts.gameSpeed),
       maxRounds: r.maxRounds,
@@ -855,7 +969,7 @@ export async function buildMap(repo: GameRepository, playerId: string, now: numb
       breachRound: r.breachRound,
       winner: r.winner,
       endAt: r.endAt,
-      involvesMe: targetId === playerId || fought.some((m) => m.playerId === playerId),
+      involvesMe: targetId === playerId || village?.ownerId === playerId || fought.some((m) => m.playerId === playerId),
     });
   }
 
@@ -880,6 +994,23 @@ export async function buildMap(repo: GameRepository, playerId: string, now: numb
       };
     }),
     camps: camps.map((c) => ({ id: c.id, name: c.name, level: c.level, x: c.x, y: c.y, respawnAt: c.defeatedUntil })),
+    villages: villages.map((v): VillageDTO => {
+      const own = v.ownerId === playerId;
+      const owner = v.ownerId ? cityOf.get(v.ownerId) : undefined;
+      return {
+        id: v.id,
+        name: v.name,
+        level: v.level,
+        x: v.x,
+        y: v.y,
+        island: v.island,
+        ownerId: v.ownerId,
+        ownerName: owner?.name ?? null,
+        color: v.ownerId ? colorOf(v.ownerId) : null,
+        isOwn: own,
+        ...(own ? { tribute: villageTribute(v.level, v.island, v.collectedAt, now, opts.gameSpeed), fullAt: v.collectedAt + (VILLAGE_TRIBUTE_CAP_H * 3_600_000) / opts.gameSpeed } : {}),
+      };
+    }),
     marches: worldMarches,
     battles: mapBattles,
     sieges,
@@ -893,4 +1024,31 @@ export async function listReports(repo: GameRepository, playerId: string): Promi
     const role = r.attackerId === playerId || mine?.side === 'attack' ? 'attacker' : 'defender';
     return { ...r.data, id: r.id, marchId: r.marchId, at: r.at, role };
   });
+}
+
+// ── Aldeas: recoger tributo ───────────────────────────────────────────
+/** Recoge el tributo de todas tus aldeas (hasta llenar el almacén). */
+export async function collectVillages(repo: GameRepository, city: CityState, reqId: string, now: number, opts: RuleOptions) {
+  const mine = (await repo.listVillages()).filter((v) => v.ownerId === city.playerId);
+  if (mine.length === 0) throw new GameError('NO_VILLAGES', 'Todavía no tienes aldeas. Conquista una desde el mapa.');
+  const next = settleResources(structuredClone(city), now, opts.gameSpeed);
+  const cap = storageCapacity(next);
+  const gained: Partial<Resources> = {};
+  for (const v of mine) {
+    const t = villageTribute(v.level, v.island, v.collectedAt, now, opts.gameSpeed);
+    for (const k of LOOT_KEYS) {
+      const take = Math.min(t[k] ?? 0, Math.max(0, Math.floor(cap - next.resources[k])));
+      if (take > 0) {
+        next.resources[k] += take;
+        gained[k] = (gained[k] ?? 0) + take;
+      }
+    }
+  }
+  if (!LOOT_KEYS.some((k) => (gained[k] ?? 0) > 0)) throw new GameError('NOTHING_TO_COLLECT', 'Tus aldeas aún no han reunido tributo (o tu almacén está lleno).');
+  return {
+    city: next,
+    gained,
+    ledger: [{ requestId: reqId, reason: 'village_tribute' as const, delta: { ...gained, villages: mine.map((v) => v.id) }, balanceAfter: next.resources }],
+    effects: { villageCollect: mine.map((v) => ({ id: v.id, expectedCollectedAt: v.collectedAt, at: now })) },
+  };
 }

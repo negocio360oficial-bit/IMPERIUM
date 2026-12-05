@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SIEGE_BASE_ROUNDS, simulateSiege, siegeLosses, type SiegeInput } from './siege.js';
+import { emptyTroops } from './military.js';
 
 const T0 = 1_000_000;
 const R = 30_000;
-const troops = (spearman: number, archer = 0, cavalry = 0) => ({ spearman, archer, cavalry });
+const troops = (spearman: number, archer = 0, cavalry = 0, catapult = 0) => ({ ...emptyTroops(), spearman, archer, cavalry, catapult });
 
 function input(over: Partial<SiegeInput>): SiegeInput {
   return { startAt: T0, roundMs: R, armies: [], garrison: troops(0), wall: 0, watchtower: 0, until: Infinity, ...over };
@@ -40,7 +41,7 @@ test('asedio: es causal (lo que llega después no cambia el pasado) y se alarga 
 test('asedio: refuerzos del defensor y lugar vacío', () => {
   const att = { id: 'a', side: 'attack' as const, joinAt: T0, troops: troops(0, 0, 60) };
   const alone = simulateSiege(input({ armies: [att], garrison: troops(40) }));
-  const helped = simulateSiege(input({ armies: [att, { id: 's', side: 'defense', joinAt: T0 - 1000, troops: troops(300) }], garrison: troops(40) }));
+  const helped = simulateSiege(input({ armies: [att, { id: 's', side: 'defense', joinAt: T0 - 1000, troops: troops(600) }], garrison: troops(40) }));
   assert.equal(alone.winner, 'attack');
   assert.equal(helped.winner, 'defense');
   const empty = simulateSiege(input({ armies: [att] }));
@@ -59,8 +60,8 @@ test('etapas: primero cae la muralla (la guarnición sufre poco), luego se lucha
   const r = simulateSiege({
     startAt: 0,
     roundMs: 1000,
-    armies: [{ id: 'a', side: 'attack', joinAt: 0, troops: { spearman: 0, archer: 3000, cavalry: 2000 } }],
-    garrison: { spearman: 2000, archer: 500, cavalry: 0 },
+    armies: [{ id: 'a', side: 'attack', joinAt: 0, troops: troops(0, 3000, 2000) }],
+    garrison: troops(2000, 500, 0),
     wall: 12,
     watchtower: 8,
     until: Infinity,
@@ -69,8 +70,8 @@ test('etapas: primero cae la muralla (la guarnición sufre poco), luego se lucha
   const atBreach = simulateSiege({
     startAt: 0,
     roundMs: 1000,
-    armies: [{ id: 'a', side: 'attack', joinAt: 0, troops: { spearman: 0, archer: 3000, cavalry: 2000 } }],
-    garrison: { spearman: 2000, archer: 500, cavalry: 0 },
+    armies: [{ id: 'a', side: 'attack', joinAt: 0, troops: troops(0, 3000, 2000) }],
+    garrison: troops(2000, 500, 0),
     wall: 12,
     watchtower: 8,
     until: r.breachRound! * 1000,
@@ -82,6 +83,20 @@ test('etapas: primero cae la muralla (la guarnición sufre poco), luego se lucha
 });
 
 test('sin muralla la brecha es inmediata (campamentos)', () => {
-  const r = simulateSiege({ startAt: 0, roundMs: 1000, armies: [{ id: 'a', side: 'attack', joinAt: 0, troops: { spearman: 100, archer: 0, cavalry: 0 } }], garrison: { spearman: 50, archer: 0, cavalry: 0 }, wall: 0, watchtower: 0, until: Infinity });
+  const r = simulateSiege({ startAt: 0, roundMs: 1000, armies: [{ id: 'a', side: 'attack', joinAt: 0, troops: troops(100, 0, 0) }], garrison: troops(50, 0, 0), wall: 0, watchtower: 0, until: Infinity });
   assert.equal(r.breachRound, 0);
+});
+
+test('asedio: catapultas y herramientas rompen antes la muralla; las defensas la refuerzan', () => {
+  const g = troops(30);
+  const w = { wall: 10, watchtower: 5 };
+  const plain = simulateSiege(input({ ...w, armies: [{ id: 'a', side: 'attack', joinAt: T0, troops: troops(600) }], garrison: g }));
+  const cats = simulateSiege(input({ ...w, armies: [{ id: 'a', side: 'attack', joinAt: T0, troops: troops(600, 0, 0, 10) }], garrison: g }));
+  const tools = simulateSiege(input({ ...w, armies: [{ id: 'a', side: 'attack', joinAt: T0, troops: troops(600), tools: { ladder: 10, ram: 5 } }], garrison: g }));
+  const stakes = simulateSiege(input({ ...w, armies: [{ id: 'a', side: 'attack', joinAt: T0, troops: troops(600) }], garrison: g, defenseTools: { stakes: 10, oil: 10 } }));
+  assert.ok(plain.breachRound !== null);
+  assert.ok(cats.breachRound! < plain.breachRound!, `catapultas ${cats.breachRound} < ${plain.breachRound}`);
+  assert.ok(tools.breachRound! < plain.breachRound!, `herramientas ${tools.breachRound} < ${plain.breachRound}`);
+  assert.ok(stakes.breachRound === null || stakes.breachRound > plain.breachRound!, 'estacas retrasan la brecha');
+  assert.ok(stakes.alive.a! < plain.alive.a!, 'el aceite causa más bajas');
 });

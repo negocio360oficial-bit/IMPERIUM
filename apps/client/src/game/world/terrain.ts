@@ -1,3 +1,4 @@
+import { ISLANDS } from '@imperium/shared';
 import { MAP_SIZE, type KingdomDTO } from '@imperium/shared';
 import { hexToRgb, rng } from '../art/iso';
 import { SPRITES } from '../art/sprites';
@@ -74,7 +75,11 @@ export function landness(x: number, y: number) {
   const nx = (x / MAP_SIZE - 0.5) * 2;
   const ny = (y / MAP_SIZE - 0.5) * 2;
   const r = Math.hypot(nx * 0.95, ny * 1.05) + (fbm(x * 0.09, y * 0.09, 11, 4) - 0.5) * 0.16;
-  return 0.92 - r;
+  const base = 0.92 - r;
+  // Islas de las aldeas (fuera de la costa): solo se llega en barco.
+  let isle = -1;
+  for (const i of ISLANDS) isle = Math.max(isle, 0.3 - Math.hypot(x - i.x, y - i.y) * (0.29 / i.r) + (fbm(x * 0.3, y * 0.3, 5, 2) - 0.5) * 0.05);
+  return Math.max(base, isle);
 }
 const elevation = (x: number, y: number) => fbm(x * 0.07, y * 0.07, 3, 4);
 const forestness = (x: number, y: number) => fbm(x * 0.11 + 40, y * 0.11, 7, 3);

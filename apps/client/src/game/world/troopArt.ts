@@ -399,6 +399,25 @@ function banner(g: CanvasRenderingContext2D, color: string, frame: number) {
   g.fill();
 }
 
+// Barco sencillo (mientras carga el sprite real).
+const BOAT_W = 48;
+const BOAT_H = 34;
+function boat(g: CanvasRenderingContext2D, color: string, frame: number) {
+  const y = 22 + Math.sin((frame / WALK_FRAMES) * Math.PI * 2);
+  g.fillStyle = '#6b4526';
+  g.beginPath();
+  g.moveTo(4, y);
+  g.lineTo(44, y);
+  g.lineTo(38, y + 8);
+  g.lineTo(10, y + 8);
+  g.closePath();
+  g.fill();
+  g.fillStyle = '#3d2716';
+  g.fillRect(23, y - 20, 2, 20);
+  g.fillStyle = color;
+  g.fillRect(14, y - 18, 20, 13);
+}
+
 // ── API ─────────────────────────────────────────────────────────────────
 export type FigureKind = UnitType | 'cart' | 'banner';
 
@@ -406,6 +425,10 @@ export const FIGURE_SIZE: Record<FigureKind, { w: number; h: number; footX: numb
   spearman: { w: FOOT_W, h: FOOT_H, footX: 11, footY: 28 },
   archer: { w: FOOT_W, h: FOOT_H, footX: 11, footY: 28 },
   cavalry: { w: HORSE_W, h: HORSE_H + 4, footX: 17, footY: 34 },
+  swordsman: { w: FOOT_W, h: FOOT_H, footX: 11, footY: 28 },
+  catapult: { w: CART_W, h: CART_H, footX: 21, footY: 28 },
+  transport: { w: BOAT_W, h: BOAT_H, footX: 24, footY: 26 },
+  warship: { w: BOAT_W, h: BOAT_H, footX: 24, footY: 26 },
   cart: { w: CART_W, h: CART_H, footX: 21, footY: 28 },
   banner: { w: BANNER_W, h: BANNER_H, footX: 3, footY: 33 },
 };
@@ -417,6 +440,10 @@ const DRAW: Record<FigureKind, (g: CanvasRenderingContext2D, color: string, fram
     g.translate(0, 4);
     cavalry(g, c, f);
   },
+  swordsman: spearman,
+  catapult: cart,
+  transport: boat,
+  warship: boat,
   cart,
   banner,
 };

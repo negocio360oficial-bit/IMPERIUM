@@ -12,6 +12,8 @@ import {
   type TechId,
   type TroopCounts,
   type UnitType,
+  type ToolCounts,
+  type ToolType,
 } from '@imperium/shared';
 import { notifyCompleted } from './completed';
 import { supabase } from '../auth/session';
@@ -115,6 +117,7 @@ export class SupabaseTransport implements GameTransport {
       ...BUILDING_TYPES.map((t) => city.buildings[t].construction?.endsAt),
       city.researchJob?.endsAt,
       ...city.training.map((b) => b.endsAt),
+      ...(city.crafting ?? []).map((b) => b.endsAt),
       ...city.marches.map((m) => (m.state === 'outbound' ? m.arriveAt : m.returnAt)),
       ...city.incoming.map((m) => m.arriveAt),
     ].filter((v): v is number => !!v);
@@ -186,8 +189,16 @@ export class SupabaseTransport implements GameTransport {
     return this.act({ action: 'train', reqId: crypto.randomUUID(), unit, count });
   }
 
-  march(targetKind: TargetKind, targetId: string, troops: TroopCounts, mission: MarchMission): Promise<Result> {
-    return this.act({ action: 'march', reqId: crypto.randomUUID(), targetKind, targetId, troops, mission });
+  march(targetKind: TargetKind, targetId: string, troops: TroopCounts, mission: MarchMission, tools?: Partial<ToolCounts>): Promise<Result> {
+    return this.act({ action: 'march', reqId: crypto.randomUUID(), targetKind, targetId, troops, mission, tools });
+  }
+
+  craft(tool: ToolType, count: number): Promise<Result> {
+    return this.act({ action: 'craft', reqId: crypto.randomUUID(), tool, count });
+  }
+
+  collectVillages(): Promise<Result> {
+    return this.act({ action: 'collectVillages', reqId: crypto.randomUUID() });
   }
 
   speedup(marchId: string, mode: SpeedupMode): Promise<Result> {

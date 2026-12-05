@@ -1,5 +1,6 @@
 import {
   campTroops,
+  villageGuards,
   visualTier,
   totalTroops,
   UNIT_TYPES,
@@ -24,6 +25,7 @@ import { castleColor } from '../world/WorldScene';
 export type PlaceRef =
   | { kind: 'city'; id: string }
   | { kind: 'camp'; id: string }
+  | { kind: 'village'; id: string }
   | { kind: 'march'; id: string }
   | { kind: 'battle'; id: string };
 
@@ -148,6 +150,10 @@ export function buildPlace(ref: PlaceRef, map: MapDTO, city: CityDTO | null, rep
       const c = map.camps.find((x) => x.x === b.x && x.y === b.y);
       if (c) return buildPlace({ kind: 'camp', id: c.id }, map, city, reports, memory, now);
     }
+    if (b.kind === 'village') {
+      const v = map.villages?.find((x) => x.x === b.x && x.y === b.y);
+      if (v) return buildPlace({ kind: 'village', id: v.id }, map, city, reports, memory, now);
+    }
     return {
       key: `battle:${b.id}`,
       kind: 'field',
@@ -229,6 +235,34 @@ export function buildPlace(ref: PlaceRef, map: MapDTO, city: CityDTO | null, rep
     };
   }
 
+  if (ref.kind === 'village') {
+    const v = map.villages?.find((x) => x.id === ref.id);
+    if (!v) return null;
+    const attackers = map.marches.filter((m) => m.state === 'outbound' && m.targetKind === 'village' && m.targetId === v.id).map(army);
+    remember(attackers);
+    // Se ve como un poblado con empalizada; la milicia es pública (depende del nivel).
+    return {
+      key: `village:${v.id}`,
+      kind: 'camp',
+      name: `${v.name} (Nv. ${v.level})`,
+      owner: v.ownerName ?? 'Aldea libre',
+      color: v.color ?? '#8a7a55',
+      spriteColor: castleColor(v.color ?? '#8a7a55'),
+      tier: 0,
+      x: v.x,
+      y: v.y,
+      burningUntil: null,
+      looted: false,
+      garrison: villageGuards(v.level, v.island),
+      defender: null,
+      attackers,
+      allies: [],
+      battles: battlesFor((b) => b.kind === 'village' && b.x === v.x && b.y === v.y),
+      siege: map.sieges?.find((s) => s.targetKind === 'village' && s.targetId === v.id) ?? null,
+      look: null,
+    };
+  }
+
   // Ejército en campo abierto (y las emboscadas que van a por él).
   const m = map.marches.find((x) => x.id === ref.id);
   const prev = memory.get(`def:${ref.id}`);
@@ -279,7 +313,7 @@ export function figuresFor(size: number): number {
 /** Reparte n figuras según la composición. */
 export function splitFigures(n: number, mix: Record<UnitType, number>): UnitType[] {
   const out: UnitType[] = [];
-  const order: UnitType[] = ['cavalry', 'spearman', 'archer'];
+  const order: UnitType[] = ['cavalry', 'swordsman', 'spearman', 'archer', 'catapult', 'warship', 'transport'];
   const sum = UNIT_TYPES.reduce((a, u) => a + (mix[u] ?? 0), 0) || 1;
   for (const u of order) {
     const c = Math.round(((mix[u] ?? 0) / sum) * n);

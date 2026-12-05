@@ -4,6 +4,9 @@ import { BUILDING_TYPES, type BuildingType } from './buildings.js';
 import { checkResearch, checkTrain, checkUpgrade, settleResources, storageCapacity, upgradeCost, type CityState } from './economy.js';
 import { cityDefense, emptyTroops, troopUpkeep } from './military.js';
 import { emptyResearch, harvestMultiplier } from './research.js';
+import { emptyTools } from './tools.js';
+import { checkCraft } from './economy.js';
+import { villageSlots, villageTribute } from './villages.js';
 
 function city(levels: Partial<Record<BuildingType, number>>, res = 1_000_000): CityState {
   const buildings = Object.fromEntries(
@@ -11,7 +14,7 @@ function city(levels: Partial<Record<BuildingType, number>>, res = 1_000_000): C
   ) as CityState['buildings'];
   return {
     id: 'c', playerId: 'p', name: 'Test', version: 1, resourcesAt: 0, buildings,
-    research: emptyResearch(), researchJob: null, troops: emptyTroops(), training: [],
+    research: emptyResearch(), researchJob: null, troops: emptyTroops(), training: [], tools: emptyTools(), crafting: [],
     resources: { wood: res, stone: res, food: res, iron: res, gold: res, horses: 0 },
   };
 }
@@ -89,4 +92,40 @@ test('wall, tower and troops add to city defense', () => {
   t.spearman = 10;
   const d = cityDefense({ wall: 3, watchtower: 1 }, t, { ...emptyResearch(), fortification: 2 });
   assert.ok(d.wall > 0 && d.tower > 0 && d.troops === 180);
+});
+
+test('entrenamiento por edificio: catapultas en el Taller, barcos en el Puerto', () => {
+  const c = city({ castle: 10, barracks: 5, smithy: 3 });
+  assert.equal(checkTrain(c, 'catapult', 1, { gameSpeed: 1 }).code, 'NO_BARRACKS');
+  assert.equal(checkTrain(c, 'transport', 1, { gameSpeed: 1 }).code, 'NO_BARRACKS');
+  assert.equal(checkTrain(c, 'swordsman', 5, { gameSpeed: 1 }).ok, true);
+  const w = city({ castle: 10, barracks: 5, smithy: 3, workshop: 2, harbor: 1 });
+  assert.equal(checkTrain(w, 'catapult', 3, { gameSpeed: 1 }).ok, true);
+  assert.equal(checkTrain(w, 'catapult', 5, { gameSpeed: 1 }).code, 'BAD_COUNT');
+  assert.equal(checkTrain(w, 'transport', 1, { gameSpeed: 1 }).ok, true);
+  assert.equal(checkTrain(w, 'warship', 1, { gameSpeed: 1 }).code, 'REQUIREMENT');
+  // Colas separadas: el Cuartel lleno no bloquea el Taller.
+  w.training = [0, 1].map(() => ({ unit: 'spearman' as const, count: 1, startedAt: 0, endsAt: 1 }));
+  assert.equal(checkTrain(w, 'spearman', 1, { gameSpeed: 1 }).code, 'QUEUE_FULL');
+  assert.equal(checkTrain(w, 'catapult', 1, { gameSpeed: 1 }).ok, true);
+});
+
+test('taller: fabricar herramientas con nivel, tanda y tope de almacén', () => {
+  const c = city({ castle: 10, barracks: 5, smithy: 3, workshop: 1 });
+  assert.equal(checkCraft(c, 'ladder', 5, { gameSpeed: 1 }).ok, true);
+  assert.equal(checkCraft(c, 'ram', 1, { gameSpeed: 1 }).code, 'REQUIREMENT');
+  assert.equal(checkCraft(c, 'ladder', 7, { gameSpeed: 1 }).code, 'BAD_COUNT');
+  c.tools.ladder = 48;
+  assert.equal(checkCraft(c, 'ladder', 3, { gameSpeed: 1 }).code, 'STOCK_FULL');
+  assert.equal(checkCraft(city({ castle: 10 }), 'ladder', 1, { gameSpeed: 1 }).code, 'NO_WORKSHOP');
+});
+
+test('aldeas: huecos por Castillo y tributo con tope', () => {
+  assert.equal(villageSlots(1), 1);
+  assert.equal(villageSlots(10), 3);
+  assert.equal(villageSlots(30), 6);
+  const h = 3_600_000;
+  assert.equal(villageTribute(2, false, 0, h, 1).wood, 120);
+  assert.deepEqual(villageTribute(2, false, 0, 100 * h, 1), villageTribute(2, false, 0, 8 * h, 1));
+  assert.equal(villageTribute(2, true, 0, h, 1).wood, 180);
 });

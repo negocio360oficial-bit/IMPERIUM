@@ -12,6 +12,9 @@ import {
   type CityState,
   type Resources,
   normalizeTroops,
+  normalizeTools,
+  normalizeCrafting,
+  clampAttackTools,
 } from '@imperium/shared';
 import {
   DuplicateRequestError,
@@ -32,6 +35,7 @@ import {
   type RecentBattleRecord,
   type ReportRecord,
   type WarEffects,
+  type VillageRecord,
 } from './repository.js';
 
 /**
@@ -107,6 +111,8 @@ function toCity(r: Row): CityState {
     researchJob: toResearchJob(r.research_job),
     troops: normalizeTroops(r.troops),
     training: normalizeTraining(r.training),
+    tools: normalizeTools(r.tools),
+    crafting: normalizeCrafting(r.crafting),
     version: num(r.version),
   };
 }
@@ -119,8 +125,10 @@ function toResearchJob(raw: unknown): CityState['researchJob'] {
 }
 
 /** Estado de investigación y ejército tal como se guarda (JSON validado por el servidor). */
-function militaryPayload(city: Pick<CityState, 'research' | 'researchJob' | 'troops' | 'training'>) {
+function militaryPayload(city: Pick<CityState, 'research' | 'researchJob' | 'troops' | 'training' | 'tools' | 'crafting'>) {
   return {
+    tools: city.tools,
+    crafting: city.crafting.map((j) => ({ tool: j.tool, count: j.count, startedAt: j.startedAt, endsAt: j.endsAt })),
     research: city.research,
     researchJob: city.researchJob,
     troops: city.troops,
@@ -134,7 +142,7 @@ function toMarch(r: Record<string, any>): MarchRecord {
     playerId: String(r.player_id),
     cityId: String(r.city_id),
     attackerName: String(r.attacker_name),
-    targetKind: r.target_kind === 'city' ? 'city' : r.target_kind === 'march' ? 'march' : 'camp',
+    targetKind: r.target_kind === 'city' ? 'city' : r.target_kind === 'march' ? 'march' : r.target_kind === 'village' ? 'village' : 'camp',
     mission: r.mission === 'support' ? 'support' : 'attack',
     targetId: String(r.target_id),
     targetPlayerId: r.target_player_id ?? null,
@@ -145,6 +153,7 @@ function toMarch(r: Record<string, any>): MarchRecord {
     originY: num(r.origin_y ?? r.target_y),
     targetPhase: r.target_phase === 'outbound' || r.target_phase === 'returning' ? r.target_phase : null,
     troops: normalizeTroops(r.troops),
+    tools: clampAttackTools(r.tools),
     loot: Object.fromEntries(
       Object.entries((r.loot ?? {}) as Record<string, unknown>)
         .filter(([k, v]) => (RESOURCE_KEYS as readonly string[]).includes(k) && num(v) > 0)
@@ -179,6 +188,8 @@ function effectsPayload(e: WarEffects | undefined) {
     reports: (e.reports ?? []).map((r) => ({ ...r, at: iso(r.at) })),
     xpGrants: e.xpGrants ?? [],
     campDefeat: e.campDefeat ? { id: e.campDefeat.id, until: iso(e.campDefeat.until), at: iso(e.campDefeat.at) } : null,
+    villageCapture: e.villageCapture ? { ...e.villageCapture, at: iso(e.villageCapture.at) } : null,
+    villageCollect: (e.villageCollect ?? []).map((c) => ({ id: c.id, expectedCollectedAt: iso(c.expectedCollectedAt), at: iso(c.at) })),
   };
 }
 
@@ -446,6 +457,18 @@ export class SupabaseRepository implements GameRepository {
     return data ? toCamp(data) : null;
   }
 
+  async listVillages(): Promise<VillageRecord[]> {
+    const { data, error } = await this.db.from('villages').select('*').limit(500);
+    if (error) fail('listVillages', error);
+    return (data ?? []).map(toVillage);
+  }
+
+  async getVillage(id: string) {
+    const { data, error } = await this.db.from('villages').select('*').eq('id', id).maybeSingle();
+    if (error) fail('getVillage', error);
+    return data ? toVillage(data) : null;
+  }
+
   async listMapCities(): Promise<MapCityRecord[]> {
     const { data, error } = await this.db
       .from('cities')
@@ -472,7 +495,7 @@ export class SupabaseRepository implements GameRepository {
     return (data ?? []).map(toMarch);
   }
 
-  async listTargetMarches(kind: 'camp' | 'city', targetId: string): Promise<MarchRecord[]> {
+  async listTargetMarches(kind: 'camp' | 'city' | 'village', targetId: string): Promise<MarchRecord[]> {
     const { data, error } = await this.db
       .from('marches')
       .select('*')
@@ -548,4 +571,17 @@ function toIds(v: unknown): string[] {
 
 function toCamp(r: Record<string, any>): CampRecord {
   return { id: String(r.id), name: String(r.name), level: num(r.level), x: num(r.x), y: num(r.y), defeatedUntil: r.defeated_until ? ms(r.defeated_until) : null };
+}
+
+function toVillage(r: Record<string, any>): VillageRecord {
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    level: num(r.level),
+    x: num(r.x),
+    y: num(r.y),
+    island: Boolean(r.island),
+    ownerId: r.owner_id ?? null,
+    collectedAt: ms(r.collected_at),
+  };
 }

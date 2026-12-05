@@ -20,6 +20,8 @@ export const BUILDING_TYPES = [
   'market',
   'wall',
   'watchtower',
+  'workshop',
+  'harbor',
 ] as const;
 export type BuildingType = (typeof BUILDING_TYPES)[number];
 
@@ -234,6 +236,32 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     timeGrowth: 1.21,
     powerPerLevel: 800,
     requirements: [castleCap, { building: 'wall', level: () => 5 }],
+  },
+  workshop: {
+    type: 'workshop',
+    name: 'Taller de asedio',
+    description: 'Construye catapultas y fabrica escaleras, arietes y defensas para la muralla.',
+    category: 'military',
+    maxLevel: 30,
+    baseCost: { wood: 300, stone: 180, iron: 100, gold: 70 },
+    costGrowth: 1.27,
+    baseTimeSec: 80,
+    timeGrowth: 1.21,
+    powerPerLevel: 1000,
+    requirements: [castleCap, { building: 'smithy', level: () => 1 }, { building: 'barracks', level: () => 3 }],
+  },
+  harbor: {
+    type: 'harbor',
+    name: 'Puerto',
+    description: 'Muelles junto al río donde se botan barcos de transporte y galeras de guerra.',
+    category: 'military',
+    maxLevel: 30,
+    baseCost: { wood: 350, stone: 150, food: 100, gold: 80 },
+    costGrowth: 1.27,
+    baseTimeSec: 85,
+    timeGrowth: 1.21,
+    powerPerLevel: 1000,
+    requirements: [castleCap, { building: 'sawmill', level: () => 5 }],
   },
 };
 

@@ -1,6 +1,7 @@
 import {
   emptyResearch,
   emptyTroops,
+  emptyTools,
   BUILDING_TYPES,
   newBuilding,
   type BuildingType,
@@ -79,6 +80,8 @@ const DEMO_LEVELS: Levels = {
   market: 0,
   wall: 20,
   watchtower: 0,
+  workshop: 5,
+  harbor: 5,
 };
 
 const FRESH_LEVELS: Levels = {
@@ -95,6 +98,8 @@ const FRESH_LEVELS: Levels = {
   market: 0,
   wall: 1,
   watchtower: 0,
+  workshop: 0,
+  harbor: 0,
 };
 
 const DEMO_RESOURCES: Resources = {
@@ -135,8 +140,10 @@ export function starterProfile(kind: 'demo' | 'fresh', cityName: string, now: nu
           ? { ...emptyResearch(), agriculture: 6, forestry: 6, masonry: 5, mining: 4, taxation: 5, architecture: 4, drills: 3, weaponry: 3, armor: 3, fortification: 4, rationing: 2 }
           : emptyResearch(),
       researchJob: null,
-      troops: kind === 'demo' ? { spearman: 800, archer: 500, cavalry: 200 } : emptyTroops(),
+      troops: kind === 'demo' ? { ...emptyTroops(), spearman: 800, swordsman: 300, archer: 500, cavalry: 200, catapult: 20, transport: 15, warship: 10 } : emptyTroops(),
       training: [],
+      tools: emptyTools(),
+      crafting: [],
     },
   };
 }

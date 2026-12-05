@@ -31,9 +31,10 @@ import {
   toPlayerDTO,
   startResearch,
   startTraining,
+  startCraft,
 } from '../game/rules.js';
 import { WORLD_NAME } from '../world/worldData.js';
-import { buildMap, listReports, processWar, settleWorld, speedupMarch, startMarch, warView } from '../game/war.js';
+import { buildMap, collectVillages, listReports, processWar, settleWorld, speedupMarch, startMarch, warView } from '../game/war.js';
 
 /**
  * Lógica HTTP del servidor autoritativo sin estado (Supabase Edge Function).
@@ -232,9 +233,20 @@ export async function handleGameRequest(req: Request, deps: EdgeDeps): Promise<R
         }
         if (body.action === 'march' && !(await repo.hasRequest(player.id, body.reqId))) {
           const target = { kind: body.targetKind, id: body.targetId };
-          const r = await startMarch(repo, working, player, target, body.troops, body.reqId, t, opts, body.mission ?? 'attack');
+          const r = await startMarch(repo, working, player, target, body.troops, body.reqId, t, opts, body.mission ?? 'attack', body.tools ?? null);
           const v = await repo.commitCity({ city: r.city, expectedVersion: working.version, ledger: r.ledger, xpDelta: 0, effects: { marchInsert: r.march } });
           city = { ...r.city, version: v };
+        }
+        if (body.action === 'craft' && !(await repo.hasRequest(player.id, body.reqId))) {
+          const r = startCraft(working, body.tool, body.count, body.reqId, t, opts);
+          const v = await repo.commitCity({ city: r.city, expectedVersion: working.version, ledger: r.ledger, xpDelta: 0 });
+          city = { ...r.city, version: v };
+        }
+        if (body.action === 'collectVillages' && !(await repo.hasRequest(player.id, body.reqId))) {
+          const r = await collectVillages(repo, working, body.reqId, t, opts);
+          const v = await repo.commitCity({ city: r.city, expectedVersion: working.version, ledger: r.ledger, xpDelta: 0, effects: r.effects });
+          city = { ...r.city, version: v };
+          gained = r.gained;
         }
         if (body.action === 'speedup' && !(await repo.hasRequest(player.id, body.reqId))) {
           const r = await speedupMarch(repo, working, player, body.marchId, body.mode, body.reqId, t, opts);
